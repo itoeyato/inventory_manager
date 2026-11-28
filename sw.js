@@ -1,9 +1,9 @@
 // Service worker: la app abre al instante y funciona sin internet.
-const VERSION = "inv-v1.0.2";
+const VERSION = "inv-v1.1.0";
 const CORE = [
   "./", "./index.html", "./manifest.webmanifest", "./styles.css",
   "./app.js", "./store.js", "./ui.js", "./utils.js", "./icons.js",
-  "./scanner.js", "./layers.js", "./config.js",
+  "./scanner.js", "./barcode.js", "./layers.js", "./config.js",
   "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png", "./icon.svg",
 ];
 

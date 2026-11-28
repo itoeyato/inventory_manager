@@ -2,11 +2,16 @@
 import * as U from "./utils.js";
 import { ic } from "./icons.js";
 import { cloudEnabled, LocalStore, CloudStore, loadFirebase } from "./store.js";
-import { scanBarcode } from "./scanner.js";
+import { scanBarcode, scanContinuous } from "./scanner.js";
+import { generateCode, ean13Svg, toEan13, isOwnCode } from "./barcode.js";
 import { openSheet, closeSheet, refreshSheets, toast, confirmBox, promptBox, sheetCount } from "./ui.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
+/** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
+const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
+const findByCode = (c, exceptId = null) => { const k = codeKey(c); return k ? D.prods.find((x) => x.id !== exceptId && x.codigo && codeKey(x.codigo) === k) : null; };
+const usedCodes = () => new Set(D.prods.filter((p) => p.codigo).map((p) => p.codigo));
 const METODOS = [
   { id: "Efectivo", icon: "cash" },
   { id: "QR", icon: "qr" },
@@ -714,7 +719,7 @@ function filteredProducts() {
   list.sort(sorters[S.orden] || byName);
   // Coincidencia exacta de código de barras arriba.
   if (q) {
-    const exact = list.findIndex((p) => p.codigo && p.codigo === q);
+    const exact = list.findIndex((p) => p.codigo && codeKey(p.codigo) === codeKey(q));
     if (exact > 0) list.unshift(list.splice(exact, 1)[0]);
   }
   return list;
@@ -778,7 +783,7 @@ function bindProductos() {
   $("[data-scan]").onclick = async () => {
     const code = await scanBarcode();
     if (!code) return;
-    const p = D.prods.find((x) => x.codigo === code);
+    const p = findByCode(code);
     if (p) return openProduct(p.id);
     q.value = S.q = code;
     clear.hidden = false;
@@ -900,6 +905,7 @@ function viewMas() {
   <h4 class="sec-title">Datos</h4>
   <section class="card flush">
     <button class="set" data-act="actividad">${ic("activity")}<span><b>Historial de cambios</b><small>Quién hizo qué y cuándo</small></span>${ic("chev")}</button>
+    <button class="set" data-labels>${ic("barcode")}<span><b>Códigos y etiquetas</b><small>Crea códigos propios e imprime etiquetas</small></span>${ic("chev")}</button>
     <button class="set" data-backup>${ic("download")}<span><b>Descargar respaldo</b><small>Archivo con productos, lotes y ventas</small></span>${ic("chev")}</button>
     <label class="set">${ic("upload")}<span><b>Restaurar respaldo</b><small>Agrega o actualiza datos desde un archivo</small></span>${ic("chev")}<input type="file" accept="application/json,.json" data-restore hidden></label>
     <button class="set" data-csv>${ic("receipt")}<span><b>Exportar ventas (Excel)</b><small>Archivo CSV de todas las ventas</small></span>${ic("chev")}</button>
@@ -956,6 +962,7 @@ function bindMas() {
     S.fb.A.signOut(S.fb.auth);
   });
   main.querySelector("[data-backup]").onclick = exportBackup;
+  main.querySelector("[data-labels]").onclick = () => openLabels();
   main.querySelector("[data-csv]").onclick = exportCsv;
   main.querySelector("[data-restore]").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importBackup(f); };
 }
@@ -1029,6 +1036,7 @@ function openProduct(id) {
         else if (a === "editlote") openLoteForm(id, t.dataset.id);
         else if (a === "editar") openProductForm(id);
         else if (a === "foto") viewPhoto(D.byId.get(id));
+        else if (a === "label") openLabels([id]);
       });
     },
   });
@@ -1041,7 +1049,7 @@ function productBody(id) {
   const margen = precio && costo ? ((precio - costo) / precio) * 100 : null;
   const ventasP = D.ventas.filter((v) => !v.anulada && (v.items || []).some((it) => it.productoId === id)).slice(0, 6);
   const rows = [
-    ["scan", "Código de barras", p.codigo],
+    ["scan", "Código de barras", p.codigo ? p.codigo + (isOwnCode(p.codigo) ? " · propio" : "") : ""],
     ["box", "Presentación", p.presentacion],
     ["tag", "Categoría", p.categoria],
     ["truck", "Proveedor", p.proveedor],
@@ -1064,6 +1072,7 @@ function productBody(id) {
     <div><small>Vendidos 30 d</small><b>${qty(D.sold30.get(id) || 0)}</b></div>
     <div><small>Vence</small><b class="${i.vencido ? "red" : i.porVencer ? "amber" : ""}">${i.near === null ? "—" : i.near < 0 ? "Vencido" : i.near <= 99 ? i.near + " d" : U.fmtDay(i.lotes.find((l) => l.vence)?.vence).replace(/^\d+ /, "")}</b></div>
   </div>
+  ${p.codigo && toEan13(p.codigo) ? `<button class="label-row" data-pa="label">${ic("printer")}<span><b>Imprimir etiqueta</b><small>Código ${esc(p.codigo)}</small></span>${ic("chev", "chev")}</button>` : ""}
   <div class="pd-actions">
     <button class="btn primary" data-pa="vender" ${i.vendible > 0 ? "" : "disabled"}>${ic("cart")} Vender</button>
     <button class="btn ghost" data-pa="lote">${ic("plus")} Stock</button>
@@ -1140,8 +1149,9 @@ function openProductForm(id = null, preset = {}) {
       </div>
       <p class="hint" data-margin></p>
       <label class="field"><span>Código de barras</span>
-        <div class="affix btn-in"><input name="codigo" value="${esc(p.codigo)}" inputmode="numeric" placeholder="Escanea o escribe"><button type="button" class="icon-btn sm accent" data-scanfield aria-label="Escanear">${ic("scan")}</button></div>
+        <div class="affix btn-in"><input name="codigo" value="${esc(p.codigo)}" inputmode="numeric" placeholder="Escanea o escribe"><button type="button" class="icon-btn sm" data-gencode aria-label="Generar código propio" title="Generar código propio">${ic("barcode")}</button><button type="button" class="icon-btn sm accent" data-scanfield aria-label="Escanear">${ic("scan")}</button></div>
       </label>
+      <p class="hint" data-codehint>¿No tiene código? Toca ${ic("barcode")} para crear uno propio y luego imprime su etiqueta.</p>
       <p class="hint warn-t" data-dup hidden></p>
       <div class="grid2">
         <label class="field"><span>Presentación</span><input name="presentacion" value="${esc(p.presentacion)}" placeholder="Caja x 20, 120 ml…"></label>
@@ -1205,16 +1215,25 @@ function openProductForm(id = null, preset = {}) {
       margin();
       const dup = () => {
         const c = f.codigo.value.trim();
-        const other = c && D.prods.find((x) => x.codigo === c && x.id !== id);
+        const other = c && findByCode(c, id);
         const h = el.querySelector("[data-dup]");
         h.hidden = !other;
-        if (other) h.textContent = `Este código ya es de “${other.nombre}”.`;
+        if (other) h.textContent = `Este código ya es de “${other.nombre}”. Cada producto debe tener un código distinto.`;
+        f.codigo.closest(".field").classList.toggle("err", !!other);
+        el.querySelector("[data-gencode]").hidden = !!c;
+        el.querySelector("[data-codehint]").hidden = !!c;
+        return other;
       };
       f.codigo.oninput = dup;
       dup();
       el.querySelector("[data-scanfield]").onclick = async () => {
         const c = await scanBarcode();
         if (c) { f.codigo.value = c; dup(); }
+      };
+      el.querySelector("[data-gencode]").onclick = () => {
+        f.codigo.value = generateCode(usedCodes());
+        dup();
+        toast("Código propio creado. Al guardar podrás imprimir su etiqueta.");
       };
       el.querySelector("[data-del]")?.addEventListener("click", async () => {
         const n = D.info.get(id)?.lotes.length || 0;
@@ -1230,6 +1249,8 @@ function openProductForm(id = null, preset = {}) {
       el.querySelector("[data-save]").onclick = async () => {
         const nombre = f.nombre.value.trim();
         if (!nombre) { f.nombre.focus(); f.nombre.closest(".field").classList.add("err"); toast("Escribe el nombre del producto", { type: "error" }); return; }
+        const taken = dup();
+        if (taken) { f.codigo.focus(); toast(`Ese código ya es de “${taken.nombre}”`, { type: "error" }); return; }
         const data = {
           nombre, tipo, foto,
           precio: num(f.precio.value), costo: num(f.costo.value),
@@ -1368,7 +1389,7 @@ function openCart() {
         resultsOpen = !!v;
         res.hidden = !v;
         if (!v) return;
-        const list = D.prods.filter((p) => U.matches(D.info.get(p.id).hay, v)).sort((a, b) => (a.codigo === v ? -1 : b.codigo === v ? 1 : (a.nombre || "").localeCompare(b.nombre || "", "es"))).slice(0, 25);
+        const list = D.prods.filter((p) => U.matches(D.info.get(p.id).hay, v)).sort((a, b) => (codeKey(a.codigo) === codeKey(v) ? -1 : codeKey(b.codigo) === codeKey(v) ? 1 : (a.nombre || "").localeCompare(b.nombre || "", "es"))).slice(0, 25);
         res.innerHTML = list.length ? list.map((p) => {
           const i = D.info.get(p.id);
           return `<button class="res" data-add="${p.id}" ${i.vendible > 0 ? "" : "disabled"}>${thumb(p, "sm")}<span class="mini-txt"><b>${esc(p.nombre)}</b><small>${esc(p.presentacion || "")} · ${i.vendible > 0 ? qty(i.vendible) + " disp." : i.stock > 0 ? "solo vencido" : "agotado"}</small></span><b>${money(p.precio)}</b></button>`;
@@ -1378,6 +1399,15 @@ function openCart() {
       q.addEventListener("keydown", (e) => {
         if (e.key !== "Enter") return;
         e.preventDefault();
+        // Lector de códigos Bluetooth/USB: escribe el código y presiona Enter.
+        const byCode = findByCode(q.value);
+        if (byCode) {
+          const i = D.info.get(byCode.id), inCart = cart.items.get(byCode.id)?.qty || 0;
+          q.value = ""; res.hidden = true;
+          if (inCart + 1 > i.vendible + 1e-9) return toast(`${byCode.nombre}: solo hay ${qty(i.vendible)} disponible${i.vendible === 1 ? "" : "s"}`, { type: "error" });
+          addToCart(byCode.id); paintItems(el); navigator.vibrate?.(15);
+          return;
+        }
         const first = res.querySelector("[data-add]:not([disabled])");
         if (first) first.click();
       });
@@ -1389,14 +1419,27 @@ function openCart() {
         paintItems(el);
         navigator.vibrate?.(15);
       });
-      el.querySelector("[data-cscan]").onclick = async () => {
-        const code = await scanBarcode();
-        if (!code) return;
-        const p = D.prods.find((x) => x.codigo === code);
-        if (!p) { q.value = code; showResults(); toast("No hay producto con ese código", { type: "error" }); return; }
-        if (D.info.get(p.id).vendible <= 0) { toast(`${p.nombre} no tiene stock disponible`, { type: "error" }); return; }
-        addToCart(p.id); paintItems(el); toast(`+1 ${p.nombre}`);
+      const quickScan = () => {
+        q.value = ""; res.hidden = true;
+        scanContinuous({
+          title: "Escanear productos",
+          onCode: (code) => {
+            const p = findByCode(code);
+            if (!p) return { ok: false, msg: "Código no registrado", sub: `${code} · agrégalo en Productos` };
+            const i = D.info.get(p.id);
+            const inCart = cart.items.get(p.id)?.qty || 0;
+            if (i.vendible <= 0) return { ok: false, msg: p.nombre, sub: i.stock > 0 ? "Solo queda stock vencido" : "Sin stock" };
+            if (inCart + 1 > i.vendible + 1e-9) return { ok: false, msg: p.nombre, sub: `Solo hay ${qty(i.vendible)} disponible${i.vendible === 1 ? "" : "s"} (ya están en la venta)` };
+            addToCart(p.id);
+            paintItems(el);
+            const it = cart.items.get(p.id);
+            return { ok: true, msg: `+1 ${p.nombre}`, sub: `${qty(it.qty)} en la venta · ${money(it.price)} c/u` };
+          },
+          summary: () => { const { t, u } = cartTotal(); return { count: u, countText: qty(u), totalText: money(t) }; },
+        }).then(() => paintItems(el));
       };
+      el.querySelector("[data-cscan]").onclick = quickScan;
+      el.querySelector("[data-items]").addEventListener("click", (e) => { if (e.target.closest("[data-cscan2]")) quickScan(); });
       el.querySelector("[data-empty]").onclick = () => { cart.items.clear(); paintItems(el); paintCartBadge(); };
       el.querySelectorAll("[data-met] [data-v]").forEach((b) => (b.onclick = () => {
         cart.metodo = b.dataset.v;
@@ -1441,7 +1484,7 @@ function paintItems(el) {
   const box = el.querySelector("[data-items]");
   for (const id of [...cart.items.keys()]) if (!D.byId.has(id)) cart.items.delete(id);
   if (!cart.items.size) {
-    box.innerHTML = `<div class="empty-state small">${ic("cart")}<p>Busca o escanea productos para agregarlos a la venta.</p></div>`;
+    box.innerHTML = `<div class="empty-state small">${ic("cart")}<p>Busca arriba por nombre, o escanea los códigos uno tras otro.</p><button class="btn primary" data-cscan2>${ic("scan")} Escanear productos</button></div>`;
   } else {
     box.innerHTML = `<div class="cart-items">${[...cart.items.entries()].map(([id, it]) => {
       const p = D.byId.get(id);
@@ -1627,4 +1670,110 @@ function exportCsv() {
   const csv = "﻿" + rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
   U.download(`ventas-${U.today()}.csv`, csv, "text/csv;charset=utf-8");
   toast("Ventas exportadas");
+}
+
+// ───────────────────────── Códigos propios y etiquetas ─────────────────────────
+function openLabels(preselect = null) {
+  const sel = new Map(); // id → copias
+  if (preselect) preselect.forEach((id) => sel.set(id, 1));
+  else for (const p of D.prods) if (isOwnCode(p.codigo)) sel.set(p.id, 1);
+  let q = "";
+  const printable = () => D.prods.filter((p) => toEan13(p.codigo)).sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es"));
+  const body = () => {
+    const sin = D.prods.filter((p) => !p.codigo);
+    const list = printable().filter((p) => !q || U.matches(D.info.get(p.id).hay, q));
+    const other = D.prods.filter((p) => p.codigo && !toEan13(p.codigo)).length;
+    return `
+    ${sin.length ? `<div class="notice info">${ic("barcode")}<span><b>${sin.length} producto${sin.length > 1 ? "s" : ""} sin código.</b> Puedes crearles un código propio a todos de una vez.</span></div>
+      <button class="btn ghost block" data-genall>${ic("barcode")} Crear códigos para ${sin.length} producto${sin.length > 1 ? "s" : ""}</button>` : ""}
+    <div class="search in-sheet mt">${ic("search")}<input data-lq type="search" placeholder="Buscar producto" value="${esc(q)}" autocomplete="off"></div>
+    <div class="row lbl-tools"><span class="muted small">${sel.size} seleccionado${sel.size === 1 ? "" : "s"}</span><span class="grow"></span>
+      <button class="link sm" data-lall>Todos</button><button class="link sm" data-lnone>Ninguno</button></div>
+    ${list.length ? `<div class="card flush">${list.map((p) => {
+      const on = sel.has(p.id);
+      return `<div class="lbl-item ${on ? "on" : ""}" data-lid="${p.id}">
+        <button class="lbl-check" data-ltoggle aria-label="Elegir">${on ? ic("check") : ""}</button>
+        <span class="mini-txt" data-ltoggle><b>${esc(p.nombre)}</b><small>${esc(p.codigo)}${isOwnCode(p.codigo) ? " · propio" : ""}</small></span>
+        ${on ? `<div class="stepper sm"><button data-lc="-1" aria-label="Menos">${ic("minus")}</button><span>${sel.get(p.id)}</span><button data-lc="1" aria-label="Más">${ic("plus")}</button></div>` : ""}
+      </div>`;
+    }).join("")}</div>` : `<div class="empty-state small">${ic("barcode")}<p>${D.prods.some((p) => p.codigo) ? "Ningún producto coincide." : "Aún no hay productos con código."}</p></div>`}
+    ${other ? `<p class="hint mt">${other} producto${other > 1 ? "s tienen" : " tiene"} un código que no es numérico de 12–13 dígitos; esos no se pueden imprimir aquí.</p>` : ""}`;
+  };
+  const total = () => [...sel.values()].reduce((a, b) => a + b, 0);
+  openSheet({
+    title: "Códigos y etiquetas",
+    cls: "tall",
+    body: body(),
+    footer: `<button class="btn primary block lg" data-print>${ic("printer")} Imprimir etiquetas</button>`,
+    refresh(el) { repaint(el); },
+    mount(el) {
+      const b = el.querySelector(".sheet-body");
+      b.addEventListener("input", (e) => { if (e.target.matches("[data-lq]")) { q = e.target.value; repaint(el, true); } });
+      b.addEventListener("click", async (e) => {
+        const t = e.target;
+        if (t.closest("[data-genall]")) {
+          const sin = D.prods.filter((p) => !p.codigo);
+          if (!(await confirmBox({ title: "Crear códigos", text: `Se creará un código propio y único para ${sin.length} producto${sin.length > 1 ? "s" : ""}. Después podrás imprimir sus etiquetas.`, ok: "Crear códigos" }))) return;
+          const used = usedCodes();
+          const ops = [];
+          for (const p of sin) {
+            const c = generateCode(used);
+            used.add(c);
+            ops.push({ type: "update", col: "productos", id: p.id, data: { codigo: c, ...stamp() } });
+            sel.set(p.id, 1);
+          }
+          ops.push(logOp("edit", `creó códigos propios para ${sin.length} producto${sin.length > 1 ? "s" : ""}`));
+          if (await commit(ops)) toast("Códigos creados");
+          return;
+        }
+        if (t.closest("[data-lall]")) { printable().forEach((p) => sel.has(p.id) || sel.set(p.id, 1)); return repaint(el); }
+        if (t.closest("[data-lnone]")) { sel.clear(); return repaint(el); }
+        const row = t.closest("[data-lid]");
+        if (!row) return;
+        const id = row.dataset.lid;
+        if (t.closest("[data-lc]")) {
+          const n = Math.max(1, Math.min(99, sel.get(id) + +t.closest("[data-lc]").dataset.lc));
+          sel.set(id, n);
+          return repaint(el);
+        }
+        if (t.closest("[data-ltoggle]")) { sel.has(id) ? sel.delete(id) : sel.set(id, 1); repaint(el); }
+      });
+      el.querySelector("[data-print]").onclick = () => {
+        const items = [];
+        for (const [id, n] of sel) { const p = D.byId.get(id); if (p && toEan13(p.codigo)) for (let i = 0; i < n; i++) items.push(p); }
+        if (!items.length) return toast("Elige al menos un producto", { type: "error" });
+        printLabels(items);
+      };
+      repaint(el);
+    },
+  });
+  function repaint(el, keepFocus = false) {
+    const b = el.querySelector(".sheet-body");
+    const y = b.scrollTop;
+    const focused = keepFocus && document.activeElement?.matches("[data-lq]");
+    const pos = focused ? document.activeElement.selectionStart : 0;
+    b.innerHTML = body();
+    b.scrollTop = y;
+    if (focused) { const i = b.querySelector("[data-lq]"); i.focus(); i.setSelectionRange(pos, pos); }
+    const n = total();
+    const btn = el.querySelector("[data-print]");
+    btn.disabled = !n;
+    btn.innerHTML = `${ic("printer")} Imprimir ${n || ""} etiqueta${n === 1 ? "" : "s"}`;
+  }
+}
+
+function printLabels(items) {
+  document.getElementById("print-area")?.remove();
+  const area = document.createElement("div");
+  area.id = "print-area";
+  area.innerHTML = `<div class="labels">${items.map((p) => `
+    <div class="label">
+      <div class="label-name">${esc(p.nombre)}</div>
+      ${num(p.precio) ? `<div class="label-price">${money(p.precio)}</div>` : ""}
+      ${ean13Svg(p.codigo)}
+    </div>`).join("")}</div>`;
+  document.body.append(area);
+  // Solo se ve al imprimir (o al guardar como PDF). Se quita después.
+  window.addEventListener("afterprint", () => area.remove(), { once: true });
+  setTimeout(() => window.print(), 80);
 }

@@ -8,7 +8,12 @@ export function pushLayer(onClose) {
 /** Cierra las n capas superiores (vía historial, para que "atrás" quede coherente). */
 export function popLayers(n = 1) {
   n = Math.min(n, stack.length);
-  if (n > 0) history.go(-n);
+  if (n <= 0) return Promise.resolve();
+  return new Promise((res) => {
+    const t = setTimeout(res, 600); // por si el navegador no avisa
+    window.addEventListener("popstate", () => { clearTimeout(t); setTimeout(res, 0); }, { once: true });
+    history.go(-n);
+  });
 }
 export const layerCount = () => stack.length;
 
