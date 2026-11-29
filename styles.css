@@ -407,7 +407,6 @@ img { display: block; max-width: 100%; }
 .pd-actions .btn { padding: 0 8px; }
 .lote { display: flex; align-items: center; gap: 12px; padding: 12px 14px; width: 100%; border-bottom: 1px solid var(--line); }
 .lote:last-child { border-bottom: 0; }
-.lote:active { background: var(--surface-2); }
 .lote-q { width: 52px; flex: none; display: flex; flex-direction: column; align-items: center; padding: 6px 0; border-radius: 12px; background: var(--surface-2); }
 .lote-q b { font-size: 17px; line-height: 1.1; }
 .lote-q small { font-size: 11px; color: var(--ink-3); }
@@ -601,16 +600,115 @@ html.locked .toast { bottom: calc(var(--bot) + 90px); }
 .stepper.sm button { width: 34px; }
 .stepper.sm span { min-width: 24px; text-align: center; font-weight: 700; }
 
-/* Etiquetas para imprimir */
+/* ───────── v1.2: presentaciones, vencimientos, etiquetas ───────── */
+fieldset.box legend i { font-style: normal; font-weight: 500; color: var(--ink-3); }
+.pres-row { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-s); padding: 12px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.pres-top { display: flex; gap: 8px; align-items: flex-end; }
+.pres-top .field.grow { flex: 1.2; }
+.pres-f { flex: 1; min-width: 0; }
+.pres-f .affix em { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 70px; }
+.pres-top .icon-btn { margin-bottom: 4px; color: var(--red); }
+.pres-add { display: flex; flex-wrap: wrap; gap: 8px; }
+.pres-add .chip .ic { width: 16px; height: 16px; }
+.field > span i[data-psug] { color: var(--brand); }
+.switch { display: flex; align-items: center; gap: 12px; padding: 4px 2px; cursor: pointer; }
+.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch .sw { width: 46px; height: 28px; border-radius: 14px; background: var(--line-2); position: relative; flex: none; transition: background-color .15s; }
+.switch .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: transform .15s; }
+.switch input:checked + .sw { background: var(--brand); }
+.switch input:checked + .sw::after { transform: translateX(18px); }
+.switch input:focus-visible + .sw { outline: 2px solid var(--brand); outline-offset: 2px; }
+.switch > span:last-child { display: flex; flex-direction: column; }
+.switch small { color: var(--ink-3); font-size: 13px; }
+
+.date-btn { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 12px 8px 14px; border-radius: 13px; border: 1px solid var(--line-2); background: var(--surface); text-align: left; }
+.date-btn > .ic:first-child { color: var(--brand); }
+.date-btn > span { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.date-btn b { font-weight: 650; }
+.date-btn small { color: var(--ink-3); font-size: 13px; }
+.date-btn .chev { width: 18px; height: 18px; color: var(--ink-3); }
+.date-btn.empty b { color: var(--ink-2); font-weight: 600; }
+.date-btn.bad small { color: var(--red); }
+.date-btn:active { background: var(--surface-2); }
+
+.exp-display { text-align: center; padding: 2px 0 14px; display: flex; flex-direction: column; gap: 2px; }
+.exp-display b { font-size: 28px; letter-spacing: -.02em; color: var(--brand-ink); }
+[data-theme="dark"] .exp-display b { color: var(--brand); }
+.exp-display small { color: var(--ink-3); font-size: 14px; }
+.sheet-wrap.expiry .sheet-body { display: flex; flex-direction: column; gap: 14px; }
+.sheet-wrap.expiry [data-mmyy] { font-size: 20px; font-weight: 700; letter-spacing: .08em; text-align: center; }
+.sheet-wrap.expiry [data-mmyy].bad { border-color: var(--red); }
+.exp-quick { display: flex; flex-wrap: wrap; gap: 8px; }
+.exp-years { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -20px; padding: 0 20px; }
+.exp-years::-webkit-scrollbar { display: none; }
+.exp-years .chip, .exp-quick .chip { min-height: 38px; }
+.exp-months { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.exp-months button { text-align: center; min-height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-weight: 650; color: var(--ink-2); }
+.exp-months button.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+[data-theme="dark"] .exp-months button.on { color: #04211e; }
+.exp-day select { max-width: 220px; }
+
+.qty-line { display: flex; gap: 10px; align-items: stretch; }
+.qty-line .stepper { flex: 1; min-width: 0; }
+.unit-sel { flex: none; width: auto; max-width: 46%; min-height: 56px !important; font-weight: 650; }
+.unit-tag { display: grid; place-items: center; padding: 0 10px; color: var(--ink-2); font-weight: 600; }
+.stock-break { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--brand-soft); color: var(--brand-ink); font-weight: 600; font-size: 14px; }
+[data-theme="dark"] .stock-break { color: var(--brand); }
+.stock-break .ic { width: 18px; height: 18px; }
+.kpi-row > div > small + b + small { color: var(--ink-3); font-size: 12px; font-weight: 500; margin-top: -2px; }
+.pd-price small { font-size: 15px; font-weight: 600; color: var(--ink-3); letter-spacing: 0; }
+.pres-line { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.pres-line:last-child { border-bottom: 0; }
+.pres-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pres-name b { text-transform: capitalize; }
+.pres-name small { color: var(--ink-3); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pres-price { font-variant-numeric: tabular-nums; }
+
+.lote { display: flex; align-items: stretch; padding: 0; border-bottom: 1px solid var(--line); gap: 0; }
+.lote:last-child { border-bottom: 0; }
+.lote-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 12px 8px 12px 14px; }
+.lote-btn:active, .lote-date:active { background: var(--surface-2); }
+.lote-q small { max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lote-date { flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 8px 12px; min-width: 84px; border-left: 1px solid var(--line); font-size: 12px; font-weight: 650; color: var(--ink-2); text-align: center; }
+.lote-date .ic { width: 20px; height: 20px; color: var(--brand); }
+.lote-date.warn { color: var(--amber); } .lote-date.warn .ic { color: var(--amber); }
+.lote-date.danger { color: var(--red); } .lote-date.danger .ic { color: var(--red); }
+.lote-date.ok { color: var(--green); }
+
+.rx { font-style: normal; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: var(--red-soft); color: var(--red); vertical-align: 2px; }
+.tag.rx-tag { background: var(--red-soft); color: var(--red); }
+.price .per { font-style: normal; font-weight: 500; font-size: 12px; color: var(--ink-3); margin-left: 2px; }
+
+.res { display: block; padding: 0; border-bottom: 1px solid var(--line); }
+.res:last-child { border-bottom: 0; }
+.res-main { display: flex; align-items: center; gap: 12px; padding: 10px 12px; width: 100%; }
+.res-main > b { font-size: 14px; white-space: nowrap; }
+.res-main:active:not(:disabled) { background: var(--brand-soft); }
+.res.off { opacity: .55; }
+.res-pres { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 12px 10px 66px; }
+.chip.sm { min-height: 32px; padding: 0 10px; font-size: 13px; border-radius: 9px; }
+.chip.sm b { font-weight: 700; color: var(--ink); }
+.chip.sm i { font-style: normal; opacity: .7; font-size: 12px; }
+.chip.on b { color: inherit; }
+.pres-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.pres-chips .chip { text-transform: capitalize; }
+
+/* Etiquetas para imprimir: 4 × 10 por hoja A4 */
 #print-area { display: none; }
 @media print {
-  @page { size: A4; margin: 8mm; }
-  html, body { background: #fff !important; }
+  @page { size: A4; margin: 7mm; }
+  html, body { background: #fff !important; min-height: 0 !important; }
   body > *:not(#print-area) { display: none !important; }
-  #print-area { display: block !important; color: #000; }
-  .labels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3mm; }
-  .label { border: 0.2mm dashed #bbb; border-radius: 2mm; padding: 2.5mm 3mm 2mm; text-align: center; break-inside: avoid; page-break-inside: avoid; display: flex; flex-direction: column; align-items: center; gap: 1mm; }
-  .label-name { font: 600 9pt/1.15 Arial, sans-serif; max-height: 2.3em; overflow: hidden; }
-  .label-price { font: 800 12pt/1 Arial, sans-serif; }
-  .label .ean { width: 40mm; height: auto; display: block; }
+  #print-area { display: block !important; color: #000; font-family: Arial, Helvetica, sans-serif; }
+  .labels { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 27.5mm; gap: 0; }
+  .label { border: 0.15mm dashed #c8c8c8; padding: 1.6mm 2mm 1.2mm; display: flex; flex-direction: column; justify-content: space-between; align-items: center; overflow: hidden; break-inside: avoid; page-break-inside: avoid; }
+  .label-head { display: flex; align-items: center; gap: 1.6mm; width: 100%; min-height: 0; }
+  .label-pic { width: 8.5mm; height: 8.5mm; border-radius: 1.5mm; object-fit: cover; flex: none; display: grid; place-items: center; }
+  .label-pic.ph { border: 0.3mm solid #000; }
+  .label-pic.ph .ic { width: 5.5mm; height: 5.5mm; stroke: #000; }
+  .label-txt { min-width: 0; flex: 1; }
+  .label-name { font-size: 7.5pt; font-weight: 700; line-height: 1.1; max-height: 2.2em; overflow: hidden; }
+  .label-sub { font-size: 6.5pt; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .label-price { font-weight: 800; font-size: 7.5pt; }
+  .label .ean { width: 38mm; height: auto; max-height: 13mm; display: block; flex: none; }
 }

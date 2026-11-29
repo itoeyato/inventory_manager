@@ -4,14 +4,25 @@ import { ic } from "./icons.js";
 import { cloudEnabled, LocalStore, CloudStore, loadFirebase } from "./store.js";
 import { scanBarcode, scanContinuous } from "./scanner.js";
 import { generateCode, ean13Svg, toEan13, isOwnCode } from "./barcode.js";
+import { plural, baseUnit, presList, hasPres, getPres, unitsText, presQtyText, breakdown, presOptions } from "./units.js";
+import { pickExpiry, bindExpiryField, expiryFieldHtml, expiryLabel } from "./expiry.js";
 import { openSheet, closeSheet, refreshSheets, toast, confirmBox, promptBox, sheetCount } from "./ui.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 /** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
 const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
-const findByCode = (c, exceptId = null) => { const k = codeKey(c); return k ? D.prods.find((x) => x.id !== exceptId && x.codigo && codeKey(x.codigo) === k) : null; };
-const usedCodes = () => new Set(D.prods.filter((p) => p.codigo).map((p) => p.codigo));
+/** Busca un código en todos los productos y sus presentaciones → { p, pres } */
+function findByCode(c, exceptId = null) {
+  const k = codeKey(c);
+  if (!k) return null;
+  for (const p of D.prods) {
+    if (p.id === exceptId) continue;
+    for (const pres of presList(p)) if (pres.codigo && codeKey(pres.codigo) === k) return { p, pres };
+  }
+  return null;
+}
+const usedCodes = () => { const s = new Set(); for (const p of D.prods) for (const x of presList(p)) if (x.codigo) s.add(x.codigo); return s; };
 const METODOS = [
   { id: "Efectivo", icon: "cash" },
   { id: "QR", icon: "qr" },
@@ -401,9 +412,10 @@ function derive() {
   const info = new Map();
   const t = { unidades: 0, valor: 0, costo: 0, porVencer: 0, vencidos: 0, reponer: 0, agotados: 0, bajos: 0 };
   const alerts = [];
-  const cats = new Set(), provs = new Set();
+  const cats = new Set(), provs = new Set(), labs = new Set();
   for (const p of prods) {
     if (p.categoria) cats.add(p.categoria);
+    if (p.laboratorio) labs.add(p.laboratorio);
     if (p.proveedor) provs.add(p.proveedor);
     const ls = (lotesBy.get(p.id) || []).filter((l) => num(l.cantidad) > 0).sort(fefo);
     let stock = 0, vendible = 0, near = null, pv = 0, vc = 0;
@@ -423,7 +435,7 @@ function derive() {
     const i = {
       stock, vendible, lotes: ls, near, agotado, bajo, reponer: agotado || bajo,
       porVencer: pv > 0, vencido: vc > 0, pv, vc,
-      hay: U.norm([p.nombre, p.codigo, p.descripcion, p.presentacion, p.proveedor, p.categoria, p.tipo, p.ubicacion, p.notas, ...ls.map((l) => l.lote)].join(" ")),
+      hay: U.norm([p.nombre, p.principio, p.laboratorio, p.descripcion, p.presentacion, p.proveedor, p.categoria, p.tipo, p.ubicacion, p.notas, ...presList(p).flatMap((x) => [x.codigo, x.nombre]), ...ls.map((l) => l.lote)].join(" ")),
     };
     info.set(p.id, i);
     t.unidades += stock;
@@ -437,7 +449,7 @@ function derive() {
     if (vc) alerts.push({ p, kind: "danger", text: `${vc} lote${vc > 1 ? "s" : ""} vencido${vc > 1 ? "s" : ""}`, w: 0 });
     else if (pv) alerts.push({ p, kind: "warn", text: U.venceText(near), w: 1 + near / 1000 });
     if (agotado) alerts.push({ p, kind: "danger", text: "Agotado", w: 2 });
-    else if (bajo) alerts.push({ p, kind: "warn", text: `Quedan ${qty(stock)}`, w: 3 });
+    else if (bajo) alerts.push({ p, kind: "warn", text: `Quedan ${breakdown(p, stock)}`, w: 3 });
   }
   alerts.sort((a, b) => a.w - b.w);
 
@@ -446,9 +458,9 @@ function derive() {
   const since30 = Date.now() - 30 * 86400000;
   for (const v of ventas) {
     if (v.anulada || v.t < since30) continue;
-    for (const it of v.items || []) sold30.set(it.productoId, (sold30.get(it.productoId) || 0) + num(it.cantidad));
+    for (const it of v.items || []) sold30.set(it.productoId, (sold30.get(it.productoId) || 0) + itemUnits(it));
   }
-  D = { prods, info, t, alerts, ventas, sold30, cats: [...cats].sort(), provs: [...provs].sort(), byId: new Map(prods.map((p) => [p.id, p])) };
+  D = { prods, info, t, alerts, ventas, sold30, cats: [...cats].sort(), provs: [...provs].sort(), labs: [...labs].sort(), byId: new Map(prods.map((p) => [p.id, p])) };
 }
 
 function periodRange(p) {
@@ -476,7 +488,7 @@ function salesStats(p) {
       if (num(it.costo) > 0) { r.conCosto = true; r.ganancia += (num(it.precio) - num(it.costo)) * q; }
       const k = it.productoId;
       const cur = r.prod.get(k) || { nombre: it.nombre, q: 0, total: 0, id: k };
-      cur.q += q; cur.total += q * num(it.precio);
+      cur.q += itemUnits(it); cur.total += q * num(it.precio);
       r.prod.set(k, cur);
     }
   }
@@ -596,7 +608,7 @@ function viewInicio() {
     </div>
     ${segHtml("home", [["hoy", "Hoy"], ["semana", "Semana"], ["mes", "Mes"]], S.homePeriod)}
     <div class="big-num">${money(st.total)}</div>
-    <p class="muted">${qty(st.unidades)} unidades · ${st.n} venta${st.n === 1 ? "" : "s"}${st.conCosto ? ` · <b class="green-t">ganancia ${money(st.ganancia)}</b>` : ""}</p>
+    <p class="muted">${qty(st.unidades)} artículo${st.unidades === 1 ? "" : "s"} · ${st.n} venta${st.n === 1 ? "" : "s"}${st.conCosto ? ` · <b class="green-t">ganancia ${money(st.ganancia)}</b>` : ""}</p>
     ${chartHtml(st.buckets)}
     ${st.top.length ? `<h4 class="sub">Más vendidos</h4>${topHtml(st.top)}` : ""}
     <button class="link-row" data-tab="ventas">Ver todas las ventas ${ic("chev")}</button>
@@ -646,7 +658,7 @@ function topHtml(top) {
     <button class="top" ${D.byId.has(x.id) ? `data-open="${x.id}"` : ""}>
       <span class="top-n">${i + 1}</span>
       <span class="top-main"><b>${esc(x.nombre)}</b><span class="meter"><i style="width:${(x.total / max) * 100}%"></i></span></span>
-      <span class="top-v"><b>${money(x.total)}</b><small>${qty(x.q)} u.</small></span>
+      <span class="top-v"><b>${money(x.total)}</b><small>${D.byId.has(x.id) ? esc(unitsText(D.byId.get(x.id), x.q)) : qty(x.q) + " u."}</small></span>
     </button>`).join("")}</div>`;
 }
 function actRow(a) {
@@ -719,7 +731,8 @@ function filteredProducts() {
   list.sort(sorters[S.orden] || byName);
   // Coincidencia exacta de código de barras arriba.
   if (q) {
-    const exact = list.findIndex((p) => p.codigo && codeKey(p.codigo) === codeKey(q));
+    const hit = findByCode(q);
+    const exact = hit ? list.findIndex((p) => p.id === hit.p.id) : -1;
     if (exact > 0) list.unshift(list.splice(exact, 1)[0]);
   }
   return list;
@@ -756,7 +769,8 @@ function pcard(p) {
   else if (i.porVencer) badges.push(`<span class="badge warn">${U.venceText(i.near)}</span>`);
   if (i.agotado) badges.push(`<span class="badge danger">Agotado</span>`);
   else if (i.bajo) badges.push(`<span class="badge warn">Stock bajo</span>`);
-  const sub = [p.presentacion, p.categoria || p.tipo].filter(Boolean).join(" · ");
+  const sub = [p.presentacion, p.principio || p.laboratorio, p.categoria || p.tipo].filter(Boolean).join(" · ");
+  const unit = baseUnit(p), many = hasPres(p) || unit !== "unidad";
   return `<button class="pcard" data-open="${p.id}">
     ${thumb(p)}
     <span class="pmain">
@@ -765,8 +779,8 @@ function pcard(p) {
       ${badges.length ? `<span class="badges">${badges.join("")}</span>` : ""}
     </span>
     <span class="pside">
-      <b class="price">${num(p.precio) ? money(p.precio) : `<i class="muted">Sin precio</i>`}</b>
-      <small class="stock ${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.stock)} u.</small>
+      <b class="price">${num(p.precio) ? money(p.precio) : `<i class="muted">Sin precio</i>`}${many && num(p.precio) ? `<i class="per">/${esc(unit)}</i>` : ""}</b>
+      <small class="stock ${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.stock)} ${many ? esc(plural(unit, i.stock)) : "u."}</small>
     </span>
   </button>`;
 }
@@ -783,8 +797,8 @@ function bindProductos() {
   $("[data-scan]").onclick = async () => {
     const code = await scanBarcode();
     if (!code) return;
-    const p = findByCode(code);
-    if (p) return openProduct(p.id);
+    const hit = findByCode(code);
+    if (hit) return openProduct(hit.p.id);
     q.value = S.q = code;
     clear.hidden = false;
     paintProductList();
@@ -829,7 +843,7 @@ function viewVentas() {
     <div class="big-num">${money(st.total)}</div>
     <div class="kpi-row">
       <div><small>Ventas</small><b>${st.n}</b></div>
-      <div><small>Unidades</small><b>${qty(st.unidades)}</b></div>
+      <div><small>Artículos</small><b>${qty(st.unidades)}</b></div>
       <div><small>Promedio</small><b>${money(st.n ? st.total / st.n : 0)}</b></div>
       ${st.conCosto ? `<div><small>Ganancia</small><b class="green-t">${money(st.ganancia)}</b></div>` : ""}
     </div>
@@ -851,7 +865,7 @@ document.addEventListener("click", (e) => {
 });
 function saleRow(v) {
   const items = v.items || [];
-  const names = items.slice(0, 2).map((i) => `${qty(i.cantidad)}× ${i.nombre}`).join(", ") + (items.length > 2 ? ` +${items.length - 2}` : "");
+  const names = items.slice(0, 2).map(itemText).join(", ") + (items.length > 2 ? ` +${items.length - 2}` : "");
   const m = METODOS.find((x) => x.id === v.metodo) || METODOS[0];
   return `<button class="sale ${v.anulada ? "void" : ""}" data-sale="${v.id}">
     <span class="sale-ico">${ic(m.icon)}</span>
@@ -1037,6 +1051,7 @@ function openProduct(id) {
         else if (a === "editar") openProductForm(id);
         else if (a === "foto") viewPhoto(D.byId.get(id));
         else if (a === "label") openLabels([id]);
+        else if (a === "vence") quickExpiry(id, t.dataset.id);
       });
     },
   });
@@ -1045,52 +1060,67 @@ function openProduct(id) {
 function productBody(id) {
   const p = D.byId.get(id);
   const i = D.info.get(id);
+  const ps = presList(p);
+  const unit = baseUnit(p);
   const precio = num(p.precio), costo = num(p.costo);
   const margen = precio && costo ? ((precio - costo) / precio) * 100 : null;
   const ventasP = D.ventas.filter((v) => !v.anulada && (v.items || []).some((it) => it.productoId === id)).slice(0, 6);
+  const minPres = ps.find((x) => x.id === p.stockMinPor) || ps[0];
   const rows = [
-    ["scan", "Código de barras", p.codigo ? p.codigo + (isOwnCode(p.codigo) ? " · propio" : "") : ""],
-    ["box", "Presentación", p.presentacion],
+    ["pill", "Principio activo", p.principio],
+    ["store", "Laboratorio", p.laboratorio],
+    ["box", "Detalle", p.presentacion],
     ["tag", "Categoría", p.categoria],
     ["truck", "Proveedor", p.proveedor],
     ["pin", "Ubicación", p.ubicacion],
-    ["alert", "Avisar cuando queden", num(p.stockMin) ? `${qty(p.stockMin)} unidades` : ""],
+    ["alert", "Avisar cuando queden", num(p.stockMin) ? presQtyText(p, minPres, num(p.stockMin) / minPres.factor) : ""],
   ].filter((r) => r[2]);
+  const labelable = ps.filter((x) => x.codigo && toEan13(x.codigo));
   return `
   <div class="pd-top">
     <button class="pd-photo ${p.foto ? "" : "ph " + (p.tipo === "Tienda" ? "t" : "f")}" ${p.foto ? 'data-pa="foto"' : ""} aria-label="Foto">
       ${p.foto ? `<img src="${p.foto}" alt="">` : ic(p.tipo === "Tienda" ? "store" : "pill")}
     </button>
     <div class="pd-head">
-      <div class="chips-inline">${p.tipo ? `<span class="tag ${p.tipo === "Tienda" ? "t" : "f"}">${esc(p.tipo)}</span>` : ""}${p.categoria ? `<span class="tag">${esc(p.categoria)}</span>` : ""}</div>
-      <div class="pd-price">${precio ? money(precio) : '<span class="muted">Sin precio</span>'}</div>
+      <div class="chips-inline">${p.tipo ? `<span class="tag ${p.tipo === "Tienda" ? "t" : "f"}">${esc(p.tipo)}</span>` : ""}${p.receta ? `<span class="tag rx-tag">Receta</span>` : ""}${p.categoria ? `<span class="tag">${esc(p.categoria)}</span>` : ""}</div>
+      <div class="pd-price">${precio ? money(precio) : '<span class="muted">Sin precio</span>'}${ps.length > 1 || unit !== "unidad" ? `<small> / ${esc(unit)}</small>` : ""}</div>
       ${costo ? `<small class="muted">Costo ${money(costo)}${margen !== null ? ` · margen ${Math.round(margen)}%` : ""}</small>` : ""}
     </div>
   </div>
   <div class="kpi-row boxed">
-    <div><small>Stock</small><b class="${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.stock)}</b></div>
-    <div><small>Vendidos 30 d</small><b>${qty(D.sold30.get(id) || 0)}</b></div>
+    <div><small>Stock</small><b class="${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.stock)}</b><small>${esc(plural(unit, i.stock))}</small></div>
+    <div><small>Vendidos 30 d</small><b>${qty(D.sold30.get(id) || 0)}</b><small>${esc(plural(unit, D.sold30.get(id) || 0))}</small></div>
     <div><small>Vence</small><b class="${i.vencido ? "red" : i.porVencer ? "amber" : ""}">${i.near === null ? "—" : i.near < 0 ? "Vencido" : i.near <= 99 ? i.near + " d" : U.fmtDay(i.lotes.find((l) => l.vence)?.vence).replace(/^\d+ /, "")}</b></div>
   </div>
-  ${p.codigo && toEan13(p.codigo) ? `<button class="label-row" data-pa="label">${ic("printer")}<span><b>Imprimir etiqueta</b><small>Código ${esc(p.codigo)}</small></span>${ic("chev", "chev")}</button>` : ""}
+  ${ps.length > 1 && i.stock > 0 ? `<p class="stock-break">${ic("box")} ${esc(breakdown(p, i.stock))}</p>` : ""}
   <div class="pd-actions">
     <button class="btn primary" data-pa="vender" ${i.vendible > 0 ? "" : "disabled"}>${ic("cart")} Vender</button>
     <button class="btn ghost" data-pa="lote">${ic("plus")} Stock</button>
     <button class="btn ghost" data-pa="editar">${ic("edit")} Editar</button>
   </div>
 
+  ${ps.length > 1 ? `<h4 class="sub">Presentaciones y precios</h4>
+  <div class="card flush">${ps.map((x) => `
+    <div class="pres-line">
+      <span class="pres-name"><b>${esc(x.nombre)}</b><small>${x.factor > 1 ? `${unitsText(p, x.factor)}` : "unidad base"}${x.codigo ? ` · ${esc(x.codigo)}` : ""}</small></span>
+      <b class="pres-price">${x.precio ? money(x.precio) : '<i class="muted">Sin precio</i>'}</b>
+    </div>`).join("")}</div>` : ""}
+
+  ${labelable.length ? `<button class="label-row" data-pa="label">${ic("printer")}<span><b>Imprimir etiqueta${labelable.length > 1 ? "s" : ""}</b><small>${labelable.map((x) => esc(ps.length > 1 ? x.nombre : x.codigo)).join(" · ")}</small></span>${ic("chev", "chev")}</button>` : ""}
+
   <h4 class="sub">Lotes y vencimientos</h4>
   ${i.lotes.length ? `<div class="card flush">${i.lotes.map((l) => {
     const d = l.vence ? U.daysUntil(l.vence) : null;
     const cls = d === null ? "" : d < 0 ? "danger" : d <= S.negocio.diasAviso ? "warn" : "ok";
-    return `<button class="lote" data-pa="editlote" data-id="${l.id}">
-      <span class="lote-q"><b>${qty(l.cantidad)}</b><small>u.</small></span>
-      <span class="lote-main"><b>${l.vence ? U.fmtDay(l.vence) : "Sin vencimiento"}</b><small>${[l.lote ? "Lote " + esc(l.lote) : "", esc(l.nota || "")].filter(Boolean).join(" · ") || "&nbsp;"}</small></span>
-      ${d !== null ? `<span class="badge ${cls}">${U.venceText(d)}</span>` : ""}
-      ${ic("chev", "chev")}
-    </button>`;
+    return `<div class="lote">
+      <button class="lote-btn" data-pa="editlote" data-id="${l.id}">
+        <span class="lote-q"><b>${qty(l.cantidad)}</b><small>${esc(plural(unit, l.cantidad).slice(0, 9))}</small></span>
+        <span class="lote-main"><b>${l.vence ? expiryLabel(l.vence) : "Sin vencimiento"}</b><small>${[ps.length > 1 ? breakdown(p, num(l.cantidad)) : "", l.lote ? "Lote " + esc(l.lote) : "", esc(l.nota || "")].filter(Boolean).join(" · ") || "Toca para editar"}</small></span>
+      </button>
+      <button class="lote-date ${cls}" data-pa="vence" data-id="${l.id}" aria-label="Cambiar vencimiento">${ic("calendar")}<span>${d === null ? "Poner fecha" : U.venceText(d).replace("Vence ", "")}</span></button>
+    </div>`;
   }).join("")}</div>`
-  : `<div class="empty-inline">${ic("box")} Sin stock. Toca <b>Stock</b> para agregar unidades.</div>`}
+  : `<div class="empty-inline">${ic("box")} Sin stock. Toca <b>Stock</b> para agregar.</div>`}
 
   ${rows.length || p.descripcion || p.notas ? `<h4 class="sub">Información</h4>
   <div class="card flush info">
@@ -1101,9 +1131,8 @@ function productBody(id) {
 
   ${ventasP.length ? `<h4 class="sub">Últimas ventas</h4><div class="card flush">${ventasP.map((v) => {
     const it = v.items.filter((x) => x.productoId === id);
-    const q = it.reduce((a, x) => a + num(x.cantidad), 0);
     const tot = it.reduce((a, x) => a + num(x.cantidad) * num(x.precio), 0);
-    return `<button class="sale" data-sale="${v.id}"><span class="sale-main"><b>${qty(q)} u. · ${money(tot)}</b><small>${U.fmtDateTime(v.t)} · ${esc(v.por || "")}</small></span>${ic("chev", "chev")}</button>`;
+    return `<button class="sale" data-sale="${v.id}"><span class="sale-main"><b>${esc(it.map((x) => `${qty(x.cantidad)} ${x.presentacion && num(x.factor) > 1 ? plural(x.presentacion, x.cantidad) : plural(unit, x.cantidad)}`).join(" + "))} · ${money(tot)}</b><small>${U.fmtDateTime(v.t)} · ${esc(v.por || "")}</small></span>${ic("chev", "chev")}</button>`;
   }).join("")}</div>` : ""}
   ${p.actualizado ? `<p class="muted small center mt">Actualizado ${U.ago(p.actualizado)}${p.por ? " por " + esc(p.por) : ""}</p>` : ""}`;
 }
@@ -1114,11 +1143,36 @@ function viewPhoto(p) {
 }
 
 // ───────────────────────── Hoja: Formulario de producto ─────────────────────────
+const PRES_SUGERIDAS = [["tira", 10], ["blíster", 10], ["caja", 100], ["paquete", 12], ["frasco", 30], ["sobre", 1], ["docena", 12]];
+
+function presRowHtml(x, unit) {
+  return `<div class="pres-row" data-prow="${esc(x.id)}">
+    <div class="pres-top">
+      <label class="field grow"><span>Nombre</span><input data-pn value="${esc(x.nombre || "")}" placeholder="tira, caja, paquete…" autocapitalize="off"></label>
+      <label class="field pres-f"><span>Trae</span><div class="affix"><input data-pf inputmode="numeric" value="${esc(U.fieldNum(x.factor))}" placeholder="10"><em data-unitp>${esc(plural(unit, 2))}</em></div></label>
+      <button type="button" class="icon-btn sm" data-prm aria-label="Quitar presentación">${ic("trash")}</button>
+    </div>
+    <label class="field"><span>Precio de venta <i data-psug></i></span><div class="affix"><em>Bs.</em><input data-pp inputmode="decimal" value="${esc(U.fieldNum(x.precio))}" placeholder="0,00"></div></label>
+    <label class="field"><span>Código de barras <i>(opcional)</i></span>
+      <div class="affix btn-in"><input data-pc value="${esc(x.codigo || "")}" inputmode="numeric" placeholder="Escanea o escribe"><button type="button" class="icon-btn sm" data-pgen aria-label="Generar código propio">${ic("barcode")}</button><button type="button" class="icon-btn sm accent" data-pscan aria-label="Escanear">${ic("scan")}</button></div>
+    </label>
+    <p class="hint warn-t" data-pdup hidden></p>
+  </div>`;
+}
+
 function openProductForm(id = null, preset = {}) {
   const p = id ? { ...D.byId.get(id) } : { tipo: "Farmacia", ...preset };
   let foto = p.foto || "";
   const isNew = !id;
   const opt = (arr) => arr.map((x) => `<option value="${esc(x)}">`).join("");
+  const unit0 = baseUnit(p);
+  const pres0 = presList(p).slice(1);
+  const presOf = (pid) => pres0.find((x) => x.id === pid);
+  // Costo y aviso se muestran en la presentación en que se escribieron.
+  const costoPres = presOf(p.costoPor) || null;
+  const minPres = presOf(p.stockMinPor) || null;
+  const costoShown = p.costo ? num(p.costo) * (costoPres?.factor || 1) : "";
+  const minShown = p.stockMin ? num(p.stockMin) / (minPres?.factor || 1) : "";
   openSheet({
     title: isNew ? "Nuevo producto" : "Editar producto",
     cls: "tall form",
@@ -1143,32 +1197,57 @@ function openProductForm(id = null, preset = {}) {
       <div class="field"><span>Tipo</span>
         <div class="seg full" data-tipo>${["Farmacia", "Tienda"].map((t) => `<button type="button" data-v="${t}" class="${p.tipo === t ? "on" : ""}">${ic(t === "Farmacia" ? "pill" : "store")} ${t}</button>`).join("")}</div>
       </div>
+
+      <div class="grid2" data-farma>
+        <label class="field"><span>Principio activo</span><input name="principio" value="${esc(p.principio)}" placeholder="Ej.: ibuprofeno"></label>
+        <label class="field"><span>Laboratorio</span><input name="laboratorio" value="${esc(p.laboratorio)}" list="dl-lab" placeholder="Ej.: Bagó"></label>
+      </div>
+      <label class="switch" data-farma><input type="checkbox" name="receta" ${p.receta ? "checked" : ""}><span class="sw"></span><span><b>Requiere receta</b><small>Te lo recordará al venderlo</small></span></label>
+
+      <fieldset class="box">
+        <legend>${ic("tag")} Venta por unidad</legend>
+        <div class="grid2">
+          <label class="field"><span>Unidad más chica</span><input name="unidad" value="${esc(unit0)}" list="dl-unit" placeholder="unidad" autocapitalize="off"></label>
+          <label class="field"><span>Precio por <b data-unitn>${esc(unit0)}</b></span><div class="affix"><em>Bs.</em><input name="precio" inputmode="decimal" value="${esc(U.fieldNum(p.precio))}" placeholder="0,00"></div></label>
+        </div>
+        <label class="field"><span>Código de barras de la <b data-unitn>${esc(unit0)}</b></span>
+          <div class="affix btn-in"><input name="codigo" value="${esc(p.codigo)}" inputmode="numeric" placeholder="Escanea o escribe"><button type="button" class="icon-btn sm" data-gencode aria-label="Generar código propio" title="Generar código propio">${ic("barcode")}</button><button type="button" class="icon-btn sm accent" data-scanfield aria-label="Escanear">${ic("scan")}</button></div>
+        </label>
+        <p class="hint" data-codehint>¿No tiene código? Toca ${ic("barcode")} para crear uno propio y luego imprime su etiqueta.</p>
+        <p class="hint warn-t" data-dup hidden></p>
+      </fieldset>
+
+      <fieldset class="box">
+        <legend>${ic("box")} Presentaciones <i>(tira, caja, paquete…)</i></legend>
+        <p class="hint" data-preshelp>Si también vendes por tira, caja o paquete, agrégalas aquí. El stock se cuenta en ${esc(plural(unit0, 2))}.</p>
+        <div data-prows>${pres0.map((x) => presRowHtml(x, unit0)).join("")}</div>
+        <div class="pres-add">${PRES_SUGERIDAS.map(([n, f]) => `<button type="button" class="chip" data-padd="${n}" data-pf="${f}">${ic("plus")} ${n}</button>`).join("")}</div>
+      </fieldset>
+
       <div class="grid2">
-        <label class="field"><span>Precio de venta</span><div class="affix"><em>Bs.</em><input name="precio" inputmode="decimal" value="${esc(U.fieldNum(p.precio))}" placeholder="0,00"></div></label>
-        <label class="field"><span>Costo <i>(opcional)</i></span><div class="affix"><em>Bs.</em><input name="costo" inputmode="decimal" value="${esc(U.fieldNum(p.costo))}" placeholder="0,00"></div></label>
+        <label class="field"><span>Costo <i>(opcional)</i></span><div class="affix"><em>Bs.</em><input name="costo" inputmode="decimal" value="${esc(U.fieldNum(costoShown))}" placeholder="0,00"></div></label>
+        <label class="field"><span>Costo por</span><select name="costoPor" data-psel></select></label>
       </div>
       <p class="hint" data-margin></p>
-      <label class="field"><span>Código de barras</span>
-        <div class="affix btn-in"><input name="codigo" value="${esc(p.codigo)}" inputmode="numeric" placeholder="Escanea o escribe"><button type="button" class="icon-btn sm" data-gencode aria-label="Generar código propio" title="Generar código propio">${ic("barcode")}</button><button type="button" class="icon-btn sm accent" data-scanfield aria-label="Escanear">${ic("scan")}</button></div>
-      </label>
-      <p class="hint" data-codehint>¿No tiene código? Toca ${ic("barcode")} para crear uno propio y luego imprime su etiqueta.</p>
-      <p class="hint warn-t" data-dup hidden></p>
       <div class="grid2">
-        <label class="field"><span>Presentación</span><input name="presentacion" value="${esc(p.presentacion)}" placeholder="Caja x 20, 120 ml…"></label>
+        <label class="field"><span>Avisar si quedan</span><input name="stockMin" inputmode="decimal" value="${esc(U.fieldNum(minShown))}" placeholder="Ej.: 5"></label>
+        <label class="field"><span>&nbsp;</span><select name="stockMinPor" data-psel></select></label>
+      </div>
+      <div class="grid2">
+        <label class="field"><span>Detalle</span><input name="presentacion" value="${esc(p.presentacion)}" placeholder="500 mg, 2 L, 120 ml…"></label>
         <label class="field"><span>Categoría</span><input name="categoria" value="${esc(p.categoria)}" list="dl-cat" placeholder="Analgésicos, bebidas…"></label>
       </div>
-      <div class="grid2">
-        <label class="field"><span>Avisar si quedan</span><input name="stockMin" inputmode="decimal" value="${esc(U.fieldNum(p.stockMin))}" placeholder="Ej.: 5"></label>
-        <label class="field"><span>Ubicación</span><input name="ubicacion" value="${esc(p.ubicacion)}" placeholder="Estante A-2"></label>
-      </div>
+      <label class="field"><span>Ubicación</span><input name="ubicacion" value="${esc(p.ubicacion)}" placeholder="Estante A-2"></label>
 
       ${isNew ? `
       <fieldset class="box">
         <legend>${ic("box")} Stock inicial</legend>
         <div class="grid2">
           <label class="field"><span>Cantidad</span><input name="cantidad" inputmode="decimal" placeholder="0"></label>
-          <label class="field"><span>Vence</span><input name="vence" type="date"></label>
+          <label class="field"><span>En</span><select name="cantidadPor" data-psel></select></label>
         </div>
+        <p class="hint" data-cantconv></p>
+        ${expiryFieldHtml("vence", "", "Vence")}
         <label class="field"><span>N.º de lote <i>(opcional)</i></span><input name="lote" placeholder="Ej.: L2311"></label>
       </fieldset>` : ""}
 
@@ -1181,15 +1260,20 @@ function openProductForm(id = null, preset = {}) {
       ${!isNew ? `<button type="button" class="btn ghost block danger-t mt" data-del>${ic("trash")} Eliminar producto</button>` : ""}
       <datalist id="dl-cat">${opt(D.cats)}</datalist>
       <datalist id="dl-prov">${opt(D.provs)}</datalist>
+      <datalist id="dl-lab">${opt(D.labs)}</datalist>
+      <datalist id="dl-unit">${opt(["unidad", "tableta", "cápsula", "comprimido", "ampolla", "sobre", "botella", "lata", "caja", "frasco", "pieza"])}</datalist>
     </form>`,
     footer: `<button class="btn primary block lg" data-save>${ic("check")} ${isNew ? "Guardar producto" : "Guardar cambios"}</button>`,
     mount(el) {
       const f = el.querySelector("form");
       let tipo = p.tipo || "Farmacia";
+      const farma = () => el.querySelectorAll("[data-farma]").forEach((x) => (x.hidden = tipo !== "Farmacia"));
       el.querySelectorAll("[data-tipo] [data-v]").forEach((b) => (b.onclick = () => {
         tipo = b.dataset.v;
         el.querySelectorAll("[data-tipo] [data-v]").forEach((x) => x.classList.toggle("on", x === b));
+        farma();
       }));
+      farma();
       const setFoto = (src) => {
         foto = src;
         el.querySelector(".photo-img").innerHTML = src ? `<img src="${src}" alt="">` : ic("camera");
@@ -1205,36 +1289,124 @@ function openProductForm(id = null, preset = {}) {
         el.querySelector(".photo-box").classList.remove("busy");
       }));
       el.querySelector("[data-nofoto]").onclick = () => setFoto("");
-      const margin = () => {
-        const pr = num(f.precio.value), co = num(f.costo.value);
+
+      // ── Presentaciones ──
+      const unit = () => f.unidad.value.trim() || "unidad";
+      const rows = () => [...el.querySelectorAll("[data-prow]")];
+      const readPres = () => rows().map((r) => ({
+        id: r.dataset.prow,
+        nombre: r.querySelector("[data-pn]").value.trim(),
+        factor: num(r.querySelector("[data-pf]").value),
+        precio: num(r.querySelector("[data-pp]").value),
+        codigo: r.querySelector("[data-pc]").value.trim(),
+      }));
+      const allPres = () => [{ id: "", nombre: unit(), factor: 1 }, ...readPres().filter((x) => x.factor > 1).map((x) => ({ ...x, nombre: x.nombre || "presentación" }))];
+      const selInit = { costoPor: costoPres?.id || "", stockMinPor: minPres?.id || "", cantidadPor: "" };
+      const refreshSelects = () => {
+        const list = allPres();
+        el.querySelectorAll("select[data-psel]").forEach((s) => {
+          const cur = s.dataset.init === undefined ? selInit[s.name] ?? "" : s.value;
+          s.dataset.init = "1";
+          s.innerHTML = presOptions(list, list.some((x) => x.id === cur) ? cur : "");
+        });
+        el.querySelectorAll("[data-unitn]").forEach((b) => (b.textContent = unit()));
+        el.querySelectorAll("[data-unitp]").forEach((b) => (b.textContent = plural(unit(), 2)));
+        el.querySelector("[data-preshelp]").textContent = `Si también vendes por tira, caja o paquete, agrégalas aquí. El stock se cuenta en ${plural(unit(), 2)}.`;
+        const pu = num(f.precio.value);
+        rows().forEach((r) => {
+          const fa = num(r.querySelector("[data-pf]").value);
+          r.querySelector("[data-psug]").textContent = pu && fa > 1 ? `(${fa} × ${money(pu)} = ${money(pu * fa)})` : "";
+        });
+        margin(); cantConv();
+      };
+      el.querySelector("[data-prows]").addEventListener("input", refreshSelects);
+      f.unidad.addEventListener("input", refreshSelects);
+      f.precio.addEventListener("input", refreshSelects);
+      const addPres = (nombre = "", factor = "") => {
+        const x = { id: U.uid().slice(-8), nombre, factor, precio: "", codigo: "" };
+        el.querySelector("[data-prows]").insertAdjacentHTML("beforeend", presRowHtml(x, unit()));
+        refreshSelects();
+        const r = rows().at(-1);
+        r.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        r.querySelector(nombre ? "[data-pf]" : "[data-pn]").focus();
+      };
+      el.querySelector(".pres-add").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-padd]");
+        if (b) addPres(b.dataset.padd, b.dataset.pf === "1" ? "" : b.dataset.pf);
+      });
+      el.querySelector("[data-prows]").addEventListener("click", async (e) => {
+        const r = e.target.closest("[data-prow]");
+        if (!r) return;
+        if (e.target.closest("[data-prm]")) { r.remove(); refreshSelects(); dupAll(); return; }
+        if (e.target.closest("[data-pgen]")) { r.querySelector("[data-pc]").value = generateCode(new Set([...usedCodes(), ...formCodes()])); dupAll(); return; }
+        if (e.target.closest("[data-pscan]")) { const c = await scanBarcode(); if (c) { r.querySelector("[data-pc]").value = c; dupAll(); } }
+      });
+
+      // ── Costo, margen y conversiones ──
+      const factorOf = (sel) => allPres().find((x) => x.id === sel.value)?.factor || 1;
+      function margin() {
+        const pu = num(f.precio.value);
+        const cu = num(f.costo.value) / factorOf(f.costoPor);
         const h = el.querySelector("[data-margin]");
-        h.textContent = pr && co ? `Ganancia por unidad ${money(pr - co)} · margen ${Math.round(((pr - co) / pr) * 100)}%` : "";
-        h.classList.toggle("red", pr && co && co > pr);
+        h.textContent = pu && cu ? `Costo por ${unit()} ${money(cu)} · ganas ${money(pu - cu)} por ${unit()} (margen ${Math.round(((pu - cu) / pu) * 100)}%)` : "";
+        h.classList.toggle("red", !!(pu && cu && cu > pu));
+      }
+      function cantConv() {
+        const h = el.querySelector("[data-cantconv]");
+        if (!h) return;
+        const n = num(f.cantidad.value), fa = factorOf(f.cantidadPor);
+        h.textContent = n && fa > 1 ? `= ${qty(n * fa)} ${plural(unit(), n * fa)}` : "";
+      }
+      f.costo.oninput = margin;
+      f.costoPor.onchange = margin;
+      if (f.cantidad) { f.cantidad.oninput = cantConv; f.cantidadPor.onchange = cantConv; }
+      if (isNew) bindExpiryField(el.querySelector('[data-expbtn="vence"]'), f.vence);
+
+      // ── Códigos: únicos en todo el inventario ──
+      const formCodes = () => [f.codigo.value.trim(), ...readPres().map((x) => x.codigo)].filter(Boolean);
+      const checkCode = (c, selfIdx) => {
+        if (!c) return "";
+        const other = findByCode(c, id);
+        if (other) return `Este código ya es de “${other.p.nombre}${other.pres.factor > 1 ? " (" + other.pres.nombre + ")" : ""}”.`;
+        const mine = formCodes();
+        const k = codeKey(c);
+        if (mine.filter((x, i) => codeKey(x) === k).length > 1) return "Este código está repetido en este producto.";
+        return "";
       };
-      f.precio.oninput = f.costo.oninput = margin;
-      margin();
-      const dup = () => {
-        const c = f.codigo.value.trim();
-        const other = c && findByCode(c, id);
+      function dupAll() {
+        let bad = "";
+        const m1 = checkCode(f.codigo.value.trim());
         const h = el.querySelector("[data-dup]");
-        h.hidden = !other;
-        if (other) h.textContent = `Este código ya es de “${other.nombre}”. Cada producto debe tener un código distinto.`;
-        f.codigo.closest(".field").classList.toggle("err", !!other);
-        el.querySelector("[data-gencode]").hidden = !!c;
-        el.querySelector("[data-codehint]").hidden = !!c;
-        return other;
-      };
-      f.codigo.oninput = dup;
-      dup();
+        h.hidden = !m1; h.textContent = m1;
+        f.codigo.closest(".field").classList.toggle("err", !!m1);
+        el.querySelector("[data-gencode]").hidden = !!f.codigo.value.trim();
+        el.querySelector("[data-codehint]").hidden = !!f.codigo.value.trim();
+        bad = bad || m1;
+        rows().forEach((r) => {
+          const c = r.querySelector("[data-pc]").value.trim();
+          const m = checkCode(c);
+          const ph = r.querySelector("[data-pdup]");
+          ph.hidden = !m; ph.textContent = m;
+          r.querySelector("[data-pc]").closest(".field").classList.toggle("err", !!m);
+          r.querySelector("[data-pgen]").hidden = !!c;
+          bad = bad || m;
+        });
+        return bad;
+      }
+      f.codigo.oninput = dupAll;
+      el.querySelector("[data-prows]").addEventListener("input", (e) => { if (e.target.matches("[data-pc]")) dupAll(); });
       el.querySelector("[data-scanfield]").onclick = async () => {
         const c = await scanBarcode();
-        if (c) { f.codigo.value = c; dup(); }
+        if (c) { f.codigo.value = c; dupAll(); }
       };
       el.querySelector("[data-gencode]").onclick = () => {
-        f.codigo.value = generateCode(usedCodes());
-        dup();
+        f.codigo.value = generateCode(new Set([...usedCodes(), ...formCodes()]));
+        dupAll();
         toast("Código propio creado. Al guardar podrás imprimir su etiqueta.");
       };
+      refreshSelects();
+      dupAll();
+
       el.querySelector("[data-del]")?.addEventListener("click", async () => {
         const n = D.info.get(id)?.lotes.length || 0;
         const ok = await confirmBox({ title: "Eliminar producto", text: `Se eliminará “${p.nombre}”${n ? ` y sus ${n} lote${n > 1 ? "s" : ""}` : ""}. Las ventas registradas se conservan.`, ok: "Eliminar", danger: true });
@@ -1246,16 +1418,33 @@ function openProductForm(id = null, preset = {}) {
         closeSheet(2);
         toast("Producto eliminado");
       });
+
       el.querySelector("[data-save]").onclick = async () => {
         const nombre = f.nombre.value.trim();
         if (!nombre) { f.nombre.focus(); f.nombre.closest(".field").classList.add("err"); toast("Escribe el nombre del producto", { type: "error" }); return; }
-        const taken = dup();
-        if (taken) { f.codigo.focus(); toast(`Ese código ya es de “${taken.nombre}”`, { type: "error" }); return; }
+        const pres = readPres();
+        for (const [i, x] of pres.entries()) {
+          const r = rows()[i];
+          if (!x.nombre) { r.querySelector("[data-pn]").focus(); toast("Ponle nombre a la presentación (tira, caja…)", { type: "error" }); return; }
+          if (!(x.factor > 1)) { r.querySelector("[data-pf]").focus(); toast(`Indica cuántas ${plural(unit(), 2)} trae la ${x.nombre} (más de 1)`, { type: "error" }); return; }
+        }
+        const names = pres.map((x) => U.norm(x.nombre));
+        if (new Set(names).size !== names.length || names.includes(U.norm(unit()))) { toast("Hay presentaciones con el mismo nombre", { type: "error" }); return; }
+        const bad = dupAll();
+        if (bad) { el.querySelector(".err input")?.focus(); toast(bad, { type: "error" }); return; }
+        const cf = factorOf(f.costoPor), mf = factorOf(f.stockMinPor);
         const data = {
           nombre, tipo, foto,
-          precio: num(f.precio.value), costo: num(f.costo.value),
-          codigo: f.codigo.value.trim(), presentacion: f.presentacion.value.trim(),
-          categoria: f.categoria.value.trim(), stockMin: num(f.stockMin.value),
+          unidad: unit(),
+          precio: num(f.precio.value),
+          codigo: f.codigo.value.trim(),
+          presentaciones: pres.map((x) => ({ id: x.id, nombre: x.nombre, factor: x.factor, precio: x.precio, codigo: x.codigo })),
+          costo: num(f.costo.value) / cf, costoPor: f.costoPor.value,
+          stockMin: num(f.stockMin.value) * mf, stockMinPor: f.stockMinPor.value,
+          principio: tipo === "Farmacia" ? f.principio.value.trim() : "",
+          laboratorio: tipo === "Farmacia" ? f.laboratorio.value.trim() : "",
+          receta: tipo === "Farmacia" && f.receta.checked,
+          presentacion: f.presentacion.value.trim(), categoria: f.categoria.value.trim(),
           ubicacion: f.ubicacion.value.trim(), proveedor: f.proveedor.value.trim(),
           descripcion: f.descripcion.value.trim(), notas: f.notas.value.trim(),
           ...stamp(),
@@ -1265,11 +1454,11 @@ function openProductForm(id = null, preset = {}) {
         if (isNew) {
           pid = U.uid();
           ops.push({ type: "set", col: "productos", id: pid, data: { ...data, creado: Date.now() } });
-          const cant = num(f.cantidad.value);
+          const cant = num(f.cantidad.value) * factorOf(f.cantidadPor);
           let txt = `creó ${nombre}`;
           if (cant > 0) {
             ops.push({ type: "set", col: "lotes", id: U.uid(), data: { productoId: pid, cantidad: cant, vence: f.vence.value || "", lote: f.lote.value.trim(), nota: "", creado: Date.now(), ...stamp() } });
-            txt += ` con ${qty(cant)} u.`;
+            txt += ` con ${unitsText(data, cant)}`;
           }
           ops.push(logOp("new", txt, { pid }));
         } else {
@@ -1277,6 +1466,8 @@ function openProductForm(id = null, preset = {}) {
           const changed = [];
           if (num(p.precio) !== data.precio) changed.push(`precio ${money(p.precio)} → ${money(data.precio)}`);
           ops.push(logOp("edit", `editó ${nombre}${changed.length ? " (" + changed.join(", ") + ")" : ""}`, { pid }));
+          // Si cambió la unidad o se quitaron presentaciones, se quitan del carrito las que ya no existen.
+          for (const [k, it] of cart.items) if (it.pid === id && it.pres && !pres.some((x) => x.id === it.pres)) cart.items.delete(k);
         }
         if (await commit(ops)) {
           closeSheet();
@@ -1292,68 +1483,127 @@ function openProductForm(id = null, preset = {}) {
 function openLoteForm(pid, loteId = null) {
   const p = D.byId.get(pid);
   const l = loteId ? S.store.get("lotes", loteId) : null;
+  const list = presList(p);
+  const big = list.at(-1);
   openSheet({
     title: l ? "Editar lote" : "Agregar stock",
     cls: "form",
     body: `
     <p class="muted small">${esc(p.nombre)}</p>
     <form novalidate autocomplete="off">
-      <label class="field"><span>Cantidad disponible *</span>
-        <div class="stepper big">
-          <button type="button" data-st="-1" aria-label="Menos">${ic("minus")}</button>
-          <input name="cantidad" inputmode="decimal" value="${l ? esc(U.fieldNum(l.cantidad)) : ""}" placeholder="0">
-          <button type="button" data-st="1" aria-label="Más">${ic("plus")}</button>
+      <div class="field"><span>${l ? "Cantidad que queda en este lote" : "¿Cuánto llegó?"}</span>
+        <div class="qty-line">
+          <div class="stepper big">
+            <button type="button" data-st="-1" aria-label="Menos">${ic("minus")}</button>
+            <input name="cantidad" inputmode="decimal" value="${l ? esc(U.fieldNum(l.cantidad)) : ""}" placeholder="0">
+            <button type="button" data-st="1" aria-label="Más">${ic("plus")}</button>
+          </div>
+          ${list.length > 1 ? `<select name="por" class="unit-sel">${presOptions(list, l ? "" : big.id)}</select>` : `<span class="unit-tag">${esc(plural(baseUnit(p), 2))}</span>`}
         </div>
-      </label>
-      <div class="grid2">
-        <label class="field"><span>Fecha de vencimiento</span><input name="vence" type="date" value="${esc(l?.vence || "")}"></label>
-        <label class="field"><span>N.º de lote</span><input name="lote" value="${esc(l?.lote || "")}" placeholder="Opcional"></label>
       </div>
-      <label class="field"><span>Nota</span><input name="nota" value="${esc(l?.nota || "")}" placeholder="Ej.: compra del proveedor X"></label>
+      <p class="hint" data-conv></p>
+      ${expiryFieldHtml("vence", l?.vence || "", "Fecha de vencimiento")}
+      <div class="grid2">
+        <label class="field"><span>N.º de lote</span><input name="lote" value="${esc(l?.lote || "")}" placeholder="Opcional"></label>
+        <label class="field"><span>Nota</span><input name="nota" value="${esc(l?.nota || "")}" placeholder="Opcional"></label>
+      </div>
       ${l ? `<button type="button" class="btn ghost block danger-t" data-del>${ic("trash")} Eliminar lote</button>` : `<p class="hint">Cada compra con distinta fecha de vencimiento es un lote. Al vender, se descuenta primero el que vence antes.</p>`}
     </form>`,
     footer: `<button class="btn primary block lg" data-save>${ic("check")} ${l ? "Guardar lote" : "Agregar stock"}</button>`,
     mount(el) {
       const f = el.querySelector("form");
+      const factor = () => (f.por ? list.find((x) => x.id === f.por.value)?.factor || 1 : 1);
+      const conv = () => {
+        const n = num(f.cantidad.value), fa = factor();
+        el.querySelector("[data-conv]").textContent = n && fa > 1 ? `= ${unitsText(p, n * fa)}` : "";
+      };
+      f.cantidad.oninput = conv;
+      if (f.por) {
+        let prevF = factor();
+        f.por.onchange = () => {
+          // Al cambiar de presentación se convierte la cantidad escrita.
+          const n = num(f.cantidad.value), nf = factor();
+          if (n) f.cantidad.value = U.fieldNum(Math.round(((n * prevF) / nf) * 1000) / 1000) || "0";
+          prevF = nf; conv();
+        };
+      }
       el.querySelectorAll("[data-st]").forEach((b) => (b.onclick = () => {
         f.cantidad.value = String(Math.max(0, num(f.cantidad.value) + +b.dataset.st)).replace(".", ",");
+        conv();
       }));
+      bindExpiryField(el.querySelector('[data-expbtn="vence"]'), f.vence);
+      conv();
       if (!l) setTimeout(() => f.cantidad.focus(), 280);
       el.querySelector("[data-del]")?.addEventListener("click", async () => {
-        if (!(await confirmBox({ title: "Eliminar lote", text: `Se quitarán ${qty(l.cantidad)} unidades del stock.`, ok: "Eliminar", danger: true }))) return;
-        await commit([{ type: "del", col: "lotes", id: l.id }, logOp("lote", `eliminó un lote de ${p.nombre} (${qty(l.cantidad)} u.)`, { pid })]);
+        if (!(await confirmBox({ title: "Eliminar lote", text: `Se quitarán ${unitsText(p, l.cantidad)} del stock.`, ok: "Eliminar", danger: true }))) return;
+        await commit([{ type: "del", col: "lotes", id: l.id }, logOp("lote", `eliminó un lote de ${p.nombre} (${unitsText(p, l.cantidad)})`, { pid })]);
         closeSheet();
       });
       el.querySelector("[data-save]").onclick = async () => {
-        const cantidad = num(f.cantidad.value);
+        const cantidad = Math.round(num(f.cantidad.value) * factor() * 1000) / 1000;
         if (cantidad <= 0 && !l) { f.cantidad.focus(); toast("Escribe la cantidad", { type: "error" }); return; }
         const data = { cantidad, vence: f.vence.value || "", lote: f.lote.value.trim(), nota: f.nota.value.trim(), ...stamp() };
         const ops = [];
         if (l) {
           ops.push({ type: "update", col: "lotes", id: l.id, data });
-          ops.push(logOp("lote", num(l.cantidad) !== cantidad ? `ajustó ${p.nombre}: ${qty(l.cantidad)} → ${qty(cantidad)} u.` : `editó un lote de ${p.nombre}`, { pid }));
+          const parts = [];
+          if (num(l.cantidad) !== cantidad) parts.push(`${qty(l.cantidad)} → ${unitsText(p, cantidad)}`);
+          if ((l.vence || "") !== data.vence) parts.push(`vence ${data.vence ? U.fmtDay(data.vence) : "sin fecha"}`);
+          ops.push(logOp("lote", `ajustó un lote de ${p.nombre}${parts.length ? ": " + parts.join(", ") : ""}`, { pid }));
         } else {
           ops.push({ type: "set", col: "lotes", id: U.uid(), data: { ...data, productoId: pid, creado: Date.now() } });
-          ops.push(logOp("lote", `agregó ${qty(cantidad)} u. a ${p.nombre}${data.vence ? " (vence " + U.fmtDay(data.vence) + ")" : ""}`, { pid }));
+          const shown = f.por && factor() > 1 ? `${qty(num(f.cantidad.value))} ${plural(list.find((x) => x.id === f.por.value).nombre, num(f.cantidad.value))} (${unitsText(p, cantidad)})` : unitsText(p, cantidad);
+          ops.push(logOp("lote", `agregó ${shown} a ${p.nombre}${data.vence ? " (vence " + U.fmtDay(data.vence) + ")" : ""}`, { pid }));
         }
-        if (await commit(ops)) { closeSheet(); toast(l ? "Lote actualizado" : `+${qty(cantidad)} u. agregadas`); }
+        if (await commit(ops)) { closeSheet(); toast(l ? "Lote actualizado" : `+${unitsText(p, cantidad)}`); }
       };
     },
   });
 }
 
-// ───────────────────────── Hoja: Venta (carrito) ─────────────────────────
-function addToCart(pid, n = 1) {
-  const p = D.byId.get(pid);
-  if (!p) return;
-  const cur = cart.items.get(pid);
-  if (cur) cur.qty += n;
-  else cart.items.set(pid, { qty: n, price: num(p.precio) });
-  paintCartBadge();
+/** Cambiar solo la fecha de un lote, directo desde el detalle. */
+async function quickExpiry(pid, loteId) {
+  const p = D.byId.get(pid), l = S.store.get("lotes", loteId);
+  if (!p || !l) return;
+  const r = await pickExpiry(l.vence || "");
+  if (r === null || r === (l.vence || "")) return;
+  await commit([
+    { type: "update", col: "lotes", id: l.id, data: { vence: r, ...stamp() } },
+    logOp("lote", `cambió el vencimiento de ${p.nombre} a ${r ? U.fmtDay(r) : "sin fecha"}`, { pid }),
+  ]);
+  toast("Vencimiento actualizado");
 }
 
+// ───────────────────────── Hoja: Venta (carrito) ─────────────────────────
+// Cada línea del carrito es un producto en una presentación: clave "idProducto|idPresentación".
+const cartKey = (pid, presId = "") => `${pid}|${presId || ""}`;
+/** Unidades base de un producto que ya están en el carrito (todas sus presentaciones). */
+function cartBase(pid, exceptKey = null) {
+  let n = 0;
+  for (const [k, it] of cart.items) if (it.pid === pid && k !== exceptKey) n += it.qty * getPres(D.byId.get(pid), it.pres).factor;
+  return n;
+}
+/** ¿Se puede sumar `n` de esa presentación? Devuelve "" o el motivo. */
+function canAdd(p, pres, n = 1) {
+  const i = D.info.get(p.id);
+  if (i.vendible <= 0) return i.stock > 0 ? "Solo queda stock vencido" : "Sin stock";
+  const need = cartBase(p.id) + n * pres.factor;
+  if (need > i.vendible + 1e-9) return `Solo hay ${breakdown(p, i.vendible)}${cartBase(p.id) ? " (contando lo que ya está en la venta)" : ""}`;
+  return "";
+}
+function addToCart(pid, n = 1, presId = "") {
+  const p = D.byId.get(pid);
+  if (!p) return;
+  const pres = getPres(p, presId);
+  const k = cartKey(pid, pres.id);
+  const cur = cart.items.get(k);
+  if (cur) cur.qty += n;
+  else cart.items.set(k, { pid, pres: pres.id, qty: n, price: pres.precio });
+  paintCartBadge();
+}
+const itemLabel = (p, pres) => (pres.factor > 1 || hasPres(p) ? `${p.nombre} · ${pres.nombre}` : p.nombre);
+
 function openCart() {
-  let resultsOpen = false;
   openSheet({
     title: "Registrar venta",
     cls: "tall cart",
@@ -1361,7 +1611,7 @@ function openCart() {
     body: `
       <div class="search in-sheet">
         ${ic("search")}
-        <input data-cq type="search" placeholder="Buscar o escanear producto" autocomplete="off" enterkeyhint="search">
+        <input data-cq type="search" placeholder="Buscar producto o escribir código" autocomplete="off" enterkeyhint="search">
         <button class="icon-btn sm accent" data-cscan aria-label="Escanear">${ic("scan")}</button>
       </div>
       <div class="results" data-results hidden></div>
@@ -1386,60 +1636,64 @@ function openCart() {
       const res = el.querySelector("[data-results]");
       const showResults = () => {
         const v = q.value.trim();
-        resultsOpen = !!v;
         res.hidden = !v;
         if (!v) return;
-        const list = D.prods.filter((p) => U.matches(D.info.get(p.id).hay, v)).sort((a, b) => (codeKey(a.codigo) === codeKey(v) ? -1 : codeKey(b.codigo) === codeKey(v) ? 1 : (a.nombre || "").localeCompare(b.nombre || "", "es"))).slice(0, 25);
+        const hit = findByCode(v);
+        const list = D.prods.filter((p) => U.matches(D.info.get(p.id).hay, v) || hit?.p.id === p.id)
+          .sort((a, b) => (hit?.p.id === a.id ? -1 : hit?.p.id === b.id ? 1 : (a.nombre || "").localeCompare(b.nombre || "", "es"))).slice(0, 25);
         res.innerHTML = list.length ? list.map((p) => {
           const i = D.info.get(p.id);
-          return `<button class="res" data-add="${p.id}" ${i.vendible > 0 ? "" : "disabled"}>${thumb(p, "sm")}<span class="mini-txt"><b>${esc(p.nombre)}</b><small>${esc(p.presentacion || "")} · ${i.vendible > 0 ? qty(i.vendible) + " disp." : i.stock > 0 ? "solo vencido" : "agotado"}</small></span><b>${money(p.precio)}</b></button>`;
+          const ps = presList(p);
+          const avail = i.vendible > 0 ? `${breakdown(p, i.vendible)} disp.` : i.stock > 0 ? "solo vencido" : "agotado";
+          return `<div class="res ${i.vendible > 0 ? "" : "off"}">
+            <button class="res-main" data-add="${p.id}" data-pres="" ${i.vendible > 0 ? "" : "disabled"}>${thumb(p, "sm")}<span class="mini-txt"><b>${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b><small>${esc(avail)}</small></span><b>${money(ps[0].precio)}</b></button>
+            ${ps.length > 1 && i.vendible > 0 ? `<div class="res-pres">${ps.map((x) => `<button class="chip sm" data-add="${p.id}" data-pres="${x.id}" ${x.factor > i.vendible ? "disabled" : ""}>${esc(x.nombre)} <b>${money(x.precio)}</b></button>`).join("")}</div>` : ""}
+          </div>`;
         }).join("") : `<p class="muted small pad">Sin resultados para “${esc(v)}”.</p>`;
       };
       q.addEventListener("input", U.debounce(showResults, 100));
+      const tryAdd = (p, pres) => {
+        const why = canAdd(p, pres);
+        if (why) { toast(`${itemLabel(p, pres)}: ${why}`, { type: "error" }); return false; }
+        addToCart(p.id, 1, pres.id);
+        paintItems(el);
+        navigator.vibrate?.(15);
+        return true;
+      };
       q.addEventListener("keydown", (e) => {
         if (e.key !== "Enter") return;
         e.preventDefault();
         // Lector de códigos Bluetooth/USB: escribe el código y presiona Enter.
-        const byCode = findByCode(q.value);
-        if (byCode) {
-          const i = D.info.get(byCode.id), inCart = cart.items.get(byCode.id)?.qty || 0;
-          q.value = ""; res.hidden = true;
-          if (inCart + 1 > i.vendible + 1e-9) return toast(`${byCode.nombre}: solo hay ${qty(i.vendible)} disponible${i.vendible === 1 ? "" : "s"}`, { type: "error" });
-          addToCart(byCode.id); paintItems(el); navigator.vibrate?.(15);
-          return;
-        }
+        const hit = findByCode(q.value);
+        if (hit) { q.value = ""; res.hidden = true; tryAdd(hit.p, hit.pres); return; }
         const first = res.querySelector("[data-add]:not([disabled])");
         if (first) first.click();
       });
       res.addEventListener("click", (e) => {
         const b = e.target.closest("[data-add]");
-        if (!b) return;
-        addToCart(b.dataset.add);
-        q.value = ""; res.hidden = true; resultsOpen = false;
-        paintItems(el);
-        navigator.vibrate?.(15);
+        if (!b || b.disabled) return;
+        const p = D.byId.get(b.dataset.add);
+        if (tryAdd(p, getPres(p, b.dataset.pres))) { q.value = ""; res.hidden = true; }
       });
       const quickScan = () => {
         q.value = ""; res.hidden = true;
         scanContinuous({
           title: "Escanear productos",
           onCode: (code) => {
-            const p = findByCode(code);
-            if (!p) return { ok: false, msg: "Código no registrado", sub: `${code} · agrégalo en Productos` };
-            const i = D.info.get(p.id);
-            const inCart = cart.items.get(p.id)?.qty || 0;
-            if (i.vendible <= 0) return { ok: false, msg: p.nombre, sub: i.stock > 0 ? "Solo queda stock vencido" : "Sin stock" };
-            if (inCart + 1 > i.vendible + 1e-9) return { ok: false, msg: p.nombre, sub: `Solo hay ${qty(i.vendible)} disponible${i.vendible === 1 ? "" : "s"} (ya están en la venta)` };
-            addToCart(p.id);
+            const hit = findByCode(code);
+            if (!hit) return { ok: false, msg: "Código no registrado", sub: `${code} · agrégalo en Productos` };
+            const { p, pres } = hit;
+            const why = canAdd(p, pres);
+            if (why) return { ok: false, msg: itemLabel(p, pres), sub: why };
+            addToCart(p.id, 1, pres.id);
             paintItems(el);
-            const it = cart.items.get(p.id);
-            return { ok: true, msg: `+1 ${p.nombre}`, sub: `${qty(it.qty)} en la venta · ${money(it.price)} c/u` };
+            const it = cart.items.get(cartKey(p.id, pres.id));
+            return { ok: true, msg: `+1 ${itemLabel(p, pres)}`, sub: `${qty(it.qty)} en la venta · ${money(it.price)} c/u${p.receta ? " · requiere receta" : ""}` };
           },
           summary: () => { const { t, u } = cartTotal(); return { count: u, countText: qty(u), totalText: money(t) }; },
         }).then(() => paintItems(el));
       };
       el.querySelector("[data-cscan]").onclick = quickScan;
-      el.querySelector("[data-items]").addEventListener("click", (e) => { if (e.target.closest("[data-cscan2]")) quickScan(); });
       el.querySelector("[data-empty]").onclick = () => { cart.items.clear(); paintItems(el); paintCartBadge(); };
       el.querySelectorAll("[data-met] [data-v]").forEach((b) => (b.onclick = () => {
         cart.metodo = b.dataset.v;
@@ -1456,14 +1710,32 @@ function openCart() {
       };
       const items = el.querySelector("[data-items]");
       items.addEventListener("click", (e) => {
-        const b = e.target.closest("[data-step],[data-rmitem]");
+        if (e.target.closest("[data-cscan2]")) return quickScan();
+        const b = e.target.closest("[data-step],[data-rmitem],[data-setpres]");
         if (!b) return;
-        const id = b.closest("[data-item]").dataset.item;
-        const it = cart.items.get(id);
-        if (b.dataset.rmitem !== undefined) { cart.items.delete(id); paintCartBadge(); return paintItems(el); }
+        const k = b.closest("[data-item]").dataset.item;
+        const it = cart.items.get(k);
+        if (!it) return;
+        if (b.dataset.rmitem !== undefined) { cart.items.delete(k); paintCartBadge(); return paintItems(el); }
+        if (b.dataset.setpres !== undefined) {
+          // Cambiar de presentación (p. ej. de tableta a tira): se une si ya estaba.
+          const p = D.byId.get(it.pid), pres = getPres(p, b.dataset.setpres);
+          if (pres.id === it.pres) return;
+          const nk = cartKey(it.pid, pres.id);
+          const ex = cart.items.get(nk);
+          if (ex) { ex.qty += it.qty; cart.items.delete(k); }
+          else {
+            // Se reemplaza en el mismo lugar para que la línea no salte al final.
+            const entries = [...cart.items.entries()];
+            cart.items.clear();
+            for (const [kk, vv] of entries) cart.items.set(kk === k ? nk : kk, kk === k ? { pid: it.pid, pres: pres.id, qty: it.qty, price: pres.precio } : vv);
+          }
+          paintCartBadge();
+          return paintItems(el);
+        }
         it.qty = Math.max(1, it.qty + +b.dataset.step);
         b.closest("[data-item]").querySelector("[data-qty]").value = U.fieldNum(it.qty) || "1";
-        paintRow(el, id); paintTotals(el);
+        paintAllRows(el); paintTotals(el);
       });
       items.addEventListener("input", (e) => {
         const row = e.target.closest("[data-item]");
@@ -1471,7 +1743,7 @@ function openCart() {
         const it = cart.items.get(row.dataset.item);
         if (e.target.matches("[data-qty]")) it.qty = num(e.target.value);
         if (e.target.matches("[data-price]")) it.price = num(e.target.value);
-        paintRow(el, row.dataset.item); paintTotals(el);
+        paintAllRows(el); paintTotals(el);
       });
       el.querySelector("[data-pay]").onclick = () => checkout(el);
       paintItems(el);
@@ -1482,16 +1754,18 @@ function openCart() {
 
 function paintItems(el) {
   const box = el.querySelector("[data-items]");
-  for (const id of [...cart.items.keys()]) if (!D.byId.has(id)) cart.items.delete(id);
+  for (const [k, it] of [...cart.items]) if (!D.byId.has(it.pid)) cart.items.delete(k);
   if (!cart.items.size) {
     box.innerHTML = `<div class="empty-state small">${ic("cart")}<p>Busca arriba por nombre, o escanea los códigos uno tras otro.</p><button class="btn primary" data-cscan2>${ic("scan")} Escanear productos</button></div>`;
   } else {
-    box.innerHTML = `<div class="cart-items">${[...cart.items.entries()].map(([id, it]) => {
-      const p = D.byId.get(id);
-      return `<div class="citem" data-item="${id}">
+    box.innerHTML = `<div class="cart-items">${[...cart.items.entries()].map(([k, it]) => {
+      const p = D.byId.get(it.pid);
+      const ps = presList(p);
+      return `<div class="citem" data-item="${esc(k)}">
         ${thumb(p, "sm")}
         <div class="citem-main">
-          <div class="row"><b class="grow">${esc(p.nombre)}</b><button class="icon-btn xs" data-rmitem aria-label="Quitar">${ic("x")}</button></div>
+          <div class="row"><b class="grow">${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b><button class="icon-btn xs" data-rmitem aria-label="Quitar">${ic("x")}</button></div>
+          ${ps.length > 1 ? `<div class="pres-chips">${ps.map((x) => `<button type="button" class="chip sm ${x.id === it.pres ? "on" : ""}" data-setpres="${x.id}">${esc(x.nombre)}${x.factor > 1 ? ` <i>×${qty(x.factor)}</i>` : ""}</button>`).join("")}</div>` : ""}
           <div class="citem-ctrl">
             <div class="stepper">
               <button type="button" data-step="-1" aria-label="Menos">${ic("minus")}</button>
@@ -1504,23 +1778,28 @@ function paintItems(el) {
         </div>
       </div>`;
     }).join("")}</div>`;
-    for (const id of cart.items.keys()) paintRow(el, id);
+    paintAllRows(el);
   }
   el.querySelector("[data-extra]").hidden = !cart.items.size;
   el.querySelector("[data-empty]").hidden = !cart.items.size;
   paintTotals(el);
 }
-function paintRow(el, id) {
-  const it = cart.items.get(id);
-  const i = D.info.get(id);
-  const row = el.querySelector(`[data-item="${id}"]`);
-  if (!row || !i) return;
-  const over = it.qty > i.vendible;
-  const sub = row.querySelector("[data-sub]");
-  sub.innerHTML = over
-    ? `<span class="red">Solo hay ${qty(i.vendible)} disponible${i.vendible === 1 ? "" : "s"}</span>`
-    : `${qty(i.vendible)} disp. · Subtotal <b>${money(it.qty * it.price)}</b>${!it.price ? ' · <span class="amber">sin precio</span>' : ""}`;
-  row.classList.toggle("over", over);
+/** Revisa el stock de todas las líneas (varias líneas pueden ser del mismo producto). */
+function paintAllRows(el) {
+  for (const [k, it] of cart.items) {
+    const row = el.querySelector(`[data-item="${CSS.escape(k)}"]`);
+    const p = D.byId.get(it.pid), i = D.info.get(it.pid);
+    if (!row || !p || !i) continue;
+    const pres = getPres(p, it.pres);
+    const used = cartBase(it.pid);
+    const over = used > i.vendible + 1e-9;
+    const sub = row.querySelector("[data-sub]");
+    const unitNote = pres.factor > 1 ? ` · ${unitsText(p, it.qty * pres.factor)}` : "";
+    sub.innerHTML = over
+      ? `<span class="red">Solo hay ${esc(breakdown(p, i.vendible))}${used !== it.qty * pres.factor ? " entre todas sus líneas" : ""}</span>`
+      : `Subtotal <b>${money(it.qty * it.price)}</b>${unitNote}${!it.price ? ' · <span class="amber">sin precio</span>' : ""}`;
+    row.classList.toggle("over", over);
+  }
 }
 function cartTotal() {
   let t = 0, u = 0;
@@ -1530,7 +1809,7 @@ function cartTotal() {
 function paintTotals(el) {
   const { t, u } = cartTotal();
   el.querySelector("[data-total]").textContent = money(t);
-  el.querySelector("[data-tsub]").textContent = cart.items.size ? `Total · ${qty(u)} u.` : "Total";
+  el.querySelector("[data-tsub]").textContent = cart.items.size ? `Total · ${qty(u)} artículo${u === 1 ? "" : "s"}` : "Total";
   el.querySelector("[data-pay]").disabled = !cart.items.size;
   const cash = cart.metodo === "Efectivo";
   el.querySelector("[data-cashrow]").hidden = !cash;
@@ -1543,33 +1822,55 @@ function paintTotals(el) {
 async function checkout(el) {
   const items = [];
   const ops = [];
-  for (const [pid, it] of cart.items) {
-    const p = D.byId.get(pid);
-    const i = D.info.get(pid);
+  // Primero se revisa el stock por producto (sumando todas sus presentaciones).
+  const needBy = new Map();
+  for (const it of cart.items.values()) {
+    const p = D.byId.get(it.pid);
     if (!(it.qty > 0)) return toast(`Revisa la cantidad de ${p.nombre}`, { type: "error" });
-    if (it.qty > i.vendible + 1e-9) return toast(`No hay suficiente ${p.nombre} (disponible ${qty(i.vendible)})`, { type: "error" });
-    // Descuenta primero del lote que vence antes (sin usar lotes vencidos).
-    let left = it.qty;
+    needBy.set(it.pid, (needBy.get(it.pid) || 0) + it.qty * getPres(p, it.pres).factor);
+  }
+  for (const [pid, need] of needBy) {
+    const p = D.byId.get(pid), i = D.info.get(pid);
+    if (need > i.vendible + 1e-9) return toast(`No hay suficiente ${p.nombre}: hay ${breakdown(p, i.vendible)}`, { type: "error" });
+  }
+  // Descuenta primero del lote que vence antes (sin usar lotes vencidos).
+  const left = new Map(); // loteId → cantidad que va quedando
+  for (const it of cart.items.values()) {
+    const p = D.byId.get(it.pid), i = D.info.get(it.pid);
+    const pres = getPres(p, it.pres);
+    let need = Math.round(it.qty * pres.factor * 1000) / 1000;
     const alloc = [];
     for (const l of i.lotes) {
-      if (left <= 0) break;
+      if (need <= 1e-9) break;
       if (l.vence && U.daysUntil(l.vence) < 0) continue;
-      const take = Math.min(left, num(l.cantidad));
+      const have = left.has(l.id) ? left.get(l.id) : num(l.cantidad);
+      const take = Math.min(need, have);
       if (take <= 0) continue;
+      left.set(l.id, have - take);
       alloc.push({ loteId: l.id, cantidad: take, vence: l.vence || "", lote: l.lote || "" });
-      ops.push({ type: "inc", col: "lotes", id: l.id, field: "cantidad", by: -take });
-      left -= take;
+      need -= take;
     }
-    items.push({ productoId: pid, nombre: p.nombre, cantidad: it.qty, precio: it.price, costo: num(p.costo), lotes: alloc });
+    items.push({
+      productoId: p.id, nombre: p.nombre,
+      presId: pres.id, presentacion: pres.factor > 1 || hasPres(p) ? pres.nombre : "", factor: pres.factor,
+      cantidad: it.qty, unidades: it.qty * pres.factor,
+      precio: it.price, costo: num(p.costo) * pres.factor, lotes: alloc,
+    });
+  }
+  for (const [loteId, rest] of left) {
+    const l = S.store.get("lotes", loteId);
+    ops.push({ type: "inc", col: "lotes", id: loteId, field: "cantidad", by: -(num(l.cantidad) - rest) });
   }
   const noPrice = items.filter((x) => !x.precio);
   if (noPrice.length && !(await confirmBox({ title: "Productos sin precio", text: `${noPrice.map((x) => x.nombre).join(", ")} ${noPrice.length > 1 ? "van" : "va"} a Bs. 0,00. ¿Continuar?`, ok: "Sí, continuar" }))) return;
+  const rx = [...new Set(items.filter((x) => D.byId.get(x.productoId)?.receta).map((x) => x.nombre))];
+  if (rx.length && !(await confirmBox({ title: "Requiere receta", text: `${rx.join(", ")} ${rx.length > 1 ? "requieren" : "requiere"} receta médica. ¿El cliente la presentó?`, ok: "Sí, vender", cancel: "Volver" }))) return;
   const { t, u } = cartTotal();
   const vid = U.uid();
   const venta = { t: cart.fecha || Date.now(), items, total: t, unidades: u, metodo: cart.metodo, nota: cart.nota.trim(), por: S.user.name || "", uid: S.user.uid || "", anulada: false };
   if (cart.metodo === "Efectivo" && num(cart.paga)) venta.paga = num(cart.paga);
   ops.push({ type: "set", col: "ventas", id: vid, data: venta });
-  const desc = items.length === 1 ? `${qty(items[0].cantidad)}× ${items[0].nombre}` : `${items.length} productos`;
+  const desc = items.length === 1 ? itemText(items[0]) : `${items.length} productos`;
   ops.push(logOp("sale", `vendió ${desc} · ${money(t)}`, { vid }));
   el.querySelector("[data-pay]").disabled = true;
   if (!(await commit(ops))) { el.querySelector("[data-pay]").disabled = false; return; }
@@ -1579,6 +1880,10 @@ async function checkout(el) {
   closeSheet();
   toast(`Venta registrada · ${money(t)}`, { action: "Ver", onAction: () => openSale(vid) });
 }
+/** "2× Paracetamol (tira)" */
+function itemText(it) { return `${qty(it.cantidad)}× ${it.nombre}${it.presentacion && num(it.factor) > 1 ? ` (${it.presentacion})` : ""}`; }
+/** Unidades base vendidas en una línea (ventas antiguas no tenían presentaciones). */
+function itemUnits(it) { return it.unidades != null ? num(it.unidades) : num(it.cantidad); }
 
 // ───────────────────────── Hoja: Detalle de venta ─────────────────────────
 function openSale(id) {
@@ -1593,7 +1898,7 @@ function openSale(id) {
     <div class="card flush">${(v.items || []).map((it) => `
       <button class="sale" ${D.byId.has(it.productoId) ? `data-open="${it.productoId}"` : ""}>
         ${thumb(D.byId.get(it.productoId) || { tipo: "" }, "sm")}
-        <span class="sale-main"><b>${esc(it.nombre)}</b><small>${qty(it.cantidad)} × ${money(it.precio)}${(it.lotes || []).filter((l) => l.lote || l.vence).length ? " · " + it.lotes.map((l) => l.lote ? "lote " + esc(l.lote) : U.fmtDay(l.vence)).join(", ") : ""}</small></span>
+        <span class="sale-main"><b>${esc(it.nombre)}${it.presentacion && num(it.factor) > 1 ? ` · ${esc(it.presentacion)}` : ""}</b><small>${qty(it.cantidad)} × ${money(it.precio)}${num(it.factor) > 1 ? ` (${qty(itemUnits(it))} u.)` : ""}${(it.lotes || []).filter((l) => l.lote || l.vence).length ? " · " + it.lotes.map((l) => l.lote ? "lote " + esc(l.lote) : U.fmtDay(l.vence)).join(", ") : ""}</small></span>
         <b class="sale-total">${money(num(it.cantidad) * num(it.precio))}</b>
       </button>`).join("")}</div>
     ${gan ? `<p class="muted small mt">Ganancia estimada <b class="green-t">${money(gan)}</b></p>` : ""}
@@ -1663,43 +1968,57 @@ async function importBackup(file) {
   if (await commit(ops)) toast("Respaldo restaurado");
 }
 function exportCsv() {
-  const rows = [["Fecha", "Hora", "Producto", "Cantidad", "Precio unitario", "Subtotal", "Costo unitario", "Forma de pago", "Vendedor", "Estado", "Nota"]];
+  const rows = [["Fecha", "Hora", "Producto", "Presentación", "Cantidad", "Unidades", "Precio unitario", "Subtotal", "Costo unitario", "Forma de pago", "Vendedor", "Estado", "Nota"]];
   const ventas = S.store.all("ventas").sort((a, b) => a.t - b.t);
   for (const v of ventas) for (const it of v.items || [])
-    rows.push([U.isoDay(new Date(v.t)), U.fmtTime(v.t), it.nombre, String(it.cantidad).replace(".", ","), String(it.precio).replace(".", ","), String(Math.round(num(it.cantidad) * num(it.precio) * 100) / 100).replace(".", ","), String(it.costo || "").replace(".", ","), v.metodo || "", v.por || "", v.anulada ? "Anulada" : "Válida", v.nota || ""]);
+    rows.push([U.isoDay(new Date(v.t)), U.fmtTime(v.t), it.nombre, it.presentacion || "", String(it.cantidad).replace(".", ","), String(itemUnits(it)).replace(".", ","), String(it.precio).replace(".", ","), String(Math.round(num(it.cantidad) * num(it.precio) * 100) / 100).replace(".", ","), String(it.costo || "").replace(".", ","), v.metodo || "", v.por || "", v.anulada ? "Anulada" : "Válida", v.nota || ""]);
   const csv = "﻿" + rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
   U.download(`ventas-${U.today()}.csv`, csv, "text/csv;charset=utf-8");
   toast("Ventas exportadas");
 }
 
 // ───────────────────────── Códigos propios y etiquetas ─────────────────────────
+const PER_PAGE = 40; // 4 columnas × 10 filas en A4
+
+/** Cada código imprimible: un producto en una presentación. */
+function labelEntries() {
+  const out = [];
+  for (const p of D.prods) for (const pres of presList(p)) if (pres.codigo && toEan13(pres.codigo)) out.push({ key: `${p.id}|${pres.id}`, p, pres });
+  return out.sort((a, b) => (a.p.nombre || "").localeCompare(b.p.nombre || "", "es") || a.pres.factor - b.pres.factor);
+}
+
 function openLabels(preselect = null) {
-  const sel = new Map(); // id → copias
-  if (preselect) preselect.forEach((id) => sel.set(id, 1));
-  else for (const p of D.prods) if (isOwnCode(p.codigo)) sel.set(p.id, 1);
+  const sel = new Map(); // key → copias
+  const entries0 = labelEntries();
+  if (preselect) entries0.filter((e) => preselect.includes(e.p.id)).forEach((e) => sel.set(e.key, 1));
+  else entries0.filter((e) => isOwnCode(e.pres.codigo)).forEach((e) => sel.set(e.key, 1));
   let q = "";
-  const printable = () => D.prods.filter((p) => toEan13(p.codigo)).sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es"));
+  let only = preselect ? "todos" : "propios";
   const body = () => {
+    const all = labelEntries();
+    for (const k of [...sel.keys()]) if (!all.some((e) => e.key === k)) sel.delete(k);
     const sin = D.prods.filter((p) => !p.codigo);
-    const list = printable().filter((p) => !q || U.matches(D.info.get(p.id).hay, q));
-    const other = D.prods.filter((p) => p.codigo && !toEan13(p.codigo)).length;
+    const list = all.filter((e) => (only === "todos" || isOwnCode(e.pres.codigo)) && (!q || U.matches(D.info.get(e.p.id).hay, q)));
+    const n = total();
     return `
     ${sin.length ? `<div class="notice info">${ic("barcode")}<span><b>${sin.length} producto${sin.length > 1 ? "s" : ""} sin código.</b> Puedes crearles un código propio a todos de una vez.</span></div>
       <button class="btn ghost block" data-genall>${ic("barcode")} Crear códigos para ${sin.length} producto${sin.length > 1 ? "s" : ""}</button>` : ""}
+    <div class="seg full mt" data-lonly>${[["propios", "Códigos propios"], ["todos", "Todos los códigos"]].map(([v, l]) => `<button type="button" data-v="${v}" class="${only === v ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="search in-sheet mt">${ic("search")}<input data-lq type="search" placeholder="Buscar producto" value="${esc(q)}" autocomplete="off"></div>
-    <div class="row lbl-tools"><span class="muted small">${sel.size} seleccionado${sel.size === 1 ? "" : "s"}</span><span class="grow"></span>
+    <div class="row lbl-tools"><span class="muted small">${n} etiqueta${n === 1 ? "" : "s"} · ${Math.max(1, Math.ceil(n / PER_PAGE))} hoja${Math.ceil(n / PER_PAGE) > 1 ? "s" : ""} (entran ${PER_PAGE} por hoja)</span><span class="grow"></span>
       <button class="link sm" data-lall>Todos</button><button class="link sm" data-lnone>Ninguno</button></div>
-    ${list.length ? `<div class="card flush">${list.map((p) => {
-      const on = sel.has(p.id);
-      return `<div class="lbl-item ${on ? "on" : ""}" data-lid="${p.id}">
+    ${list.length ? `<div class="card flush">${list.map((e) => {
+      const on = sel.has(e.key);
+      return `<div class="lbl-item ${on ? "on" : ""}" data-lid="${esc(e.key)}">
         <button class="lbl-check" data-ltoggle aria-label="Elegir">${on ? ic("check") : ""}</button>
-        <span class="mini-txt" data-ltoggle><b>${esc(p.nombre)}</b><small>${esc(p.codigo)}${isOwnCode(p.codigo) ? " · propio" : ""}</small></span>
-        ${on ? `<div class="stepper sm"><button data-lc="-1" aria-label="Menos">${ic("minus")}</button><span>${sel.get(p.id)}</span><button data-lc="1" aria-label="Más">${ic("plus")}</button></div>` : ""}
+        <span data-ltoggle>${thumb(e.p, "sm")}</span>
+        <span class="mini-txt" data-ltoggle><b>${esc(e.p.nombre)}${hasPres(e.p) ? ` · ${esc(e.pres.nombre)}` : ""}</b><small>${esc(e.pres.codigo)}${isOwnCode(e.pres.codigo) ? " · propio" : ""}</small></span>
+        ${on ? `<div class="stepper sm"><button data-lc="-1" aria-label="Menos">${ic("minus")}</button><span>${sel.get(e.key)}</span><button data-lc="1" aria-label="Más">${ic("plus")}</button></div>` : ""}
       </div>`;
-    }).join("")}</div>` : `<div class="empty-state small">${ic("barcode")}<p>${D.prods.some((p) => p.codigo) ? "Ningún producto coincide." : "Aún no hay productos con código."}</p></div>`}
-    ${other ? `<p class="hint mt">${other} producto${other > 1 ? "s tienen" : " tiene"} un código que no es numérico de 12–13 dígitos; esos no se pueden imprimir aquí.</p>` : ""}`;
+    }).join("")}</div>` : `<div class="empty-state small">${ic("barcode")}<p>${all.length ? (only === "propios" ? "No hay códigos propios todavía. Créalos arriba o elige “Todos los códigos”." : "Ningún producto coincide.") : "Aún no hay productos con código."}</p></div>`}
+    <p class="hint mt">Consejo: imprime en hojas de etiquetas adhesivas, o en papel normal y recorta por las líneas.</p>`;
   };
-  const total = () => [...sel.values()].reduce((a, b) => a + b, 0);
+  function total() { return [...sel.values()].reduce((a, b) => a + b, 0); }
   openSheet({
     title: "Códigos y etiquetas",
     cls: "tall",
@@ -1711,6 +2030,8 @@ function openLabels(preselect = null) {
       b.addEventListener("input", (e) => { if (e.target.matches("[data-lq]")) { q = e.target.value; repaint(el, true); } });
       b.addEventListener("click", async (e) => {
         const t = e.target;
+        const seg = t.closest("[data-lonly] [data-v]");
+        if (seg) { only = seg.dataset.v; return repaint(el); }
         if (t.closest("[data-genall]")) {
           const sin = D.prods.filter((p) => !p.codigo);
           if (!(await confirmBox({ title: "Crear códigos", text: `Se creará un código propio y único para ${sin.length} producto${sin.length > 1 ? "s" : ""}. Después podrás imprimir sus etiquetas.`, ok: "Crear códigos" }))) return;
@@ -1720,28 +2041,31 @@ function openLabels(preselect = null) {
             const c = generateCode(used);
             used.add(c);
             ops.push({ type: "update", col: "productos", id: p.id, data: { codigo: c, ...stamp() } });
-            sel.set(p.id, 1);
+            sel.set(`${p.id}|`, 1);
           }
           ops.push(logOp("edit", `creó códigos propios para ${sin.length} producto${sin.length > 1 ? "s" : ""}`));
           if (await commit(ops)) toast("Códigos creados");
           return;
         }
-        if (t.closest("[data-lall]")) { printable().forEach((p) => sel.has(p.id) || sel.set(p.id, 1)); return repaint(el); }
+        if (t.closest("[data-lall]")) {
+          labelEntries().filter((x) => (only === "todos" || isOwnCode(x.pres.codigo)) && (!q || U.matches(D.info.get(x.p.id).hay, q))).forEach((x) => sel.has(x.key) || sel.set(x.key, 1));
+          return repaint(el);
+        }
         if (t.closest("[data-lnone]")) { sel.clear(); return repaint(el); }
         const row = t.closest("[data-lid]");
         if (!row) return;
-        const id = row.dataset.lid;
+        const k = row.dataset.lid;
         if (t.closest("[data-lc]")) {
-          const n = Math.max(1, Math.min(99, sel.get(id) + +t.closest("[data-lc]").dataset.lc));
-          sel.set(id, n);
+          sel.set(k, Math.max(1, Math.min(PER_PAGE, sel.get(k) + +t.closest("[data-lc]").dataset.lc)));
           return repaint(el);
         }
-        if (t.closest("[data-ltoggle]")) { sel.has(id) ? sel.delete(id) : sel.set(id, 1); repaint(el); }
+        if (t.closest("[data-ltoggle]")) { sel.has(k) ? sel.delete(k) : sel.set(k, 1); repaint(el); }
       });
       el.querySelector("[data-print]").onclick = () => {
+        const byKey = new Map(labelEntries().map((x) => [x.key, x]));
         const items = [];
-        for (const [id, n] of sel) { const p = D.byId.get(id); if (p && toEan13(p.codigo)) for (let i = 0; i < n; i++) items.push(p); }
-        if (!items.length) return toast("Elige al menos un producto", { type: "error" });
+        for (const [k, n] of sel) { const x = byKey.get(k); if (x) for (let i = 0; i < n; i++) items.push(x); }
+        if (!items.length) return toast("Elige al menos una etiqueta", { type: "error" });
         printLabels(items);
       };
       repaint(el);
@@ -1766,14 +2090,18 @@ function printLabels(items) {
   document.getElementById("print-area")?.remove();
   const area = document.createElement("div");
   area.id = "print-area";
-  area.innerHTML = `<div class="labels">${items.map((p) => `
+  const pic = (p) => p.foto
+    ? `<img class="label-pic" src="${p.foto}" alt="">`
+    : `<span class="label-pic ph ${p.tipo === "Tienda" ? "t" : "f"}">${ic(p.tipo === "Tienda" ? "store" : "pill")}</span>`;
+  area.innerHTML = `<div class="labels">${items.map(({ p, pres }) => `
     <div class="label">
-      <div class="label-name">${esc(p.nombre)}</div>
-      ${num(p.precio) ? `<div class="label-price">${money(p.precio)}</div>` : ""}
-      ${ean13Svg(p.codigo)}
+      <div class="label-head">${pic(p)}<div class="label-txt"><div class="label-name">${esc(p.nombre)}</div>
+        <div class="label-sub">${hasPres(p) ? `<b>${esc(pres.nombre)}</b>${pres.factor > 1 ? ` · ${esc(unitsText(p, pres.factor))}` : ""}` : esc(p.presentacion || "")}${pres.precio ? ` <span class="label-price">${money(pres.precio)}</span>` : ""}</div></div></div>
+      ${ean13Svg(pres.codigo)}
     </div>`).join("")}</div>`;
   document.body.append(area);
   // Solo se ve al imprimir (o al guardar como PDF). Se quita después.
   window.addEventListener("afterprint", () => area.remove(), { once: true });
-  setTimeout(() => window.print(), 80);
+  const imgs = [...area.querySelectorAll("img")];
+  Promise.all(imgs.map((im) => (im.complete ? 0 : new Promise((r) => { im.onload = im.onerror = r; })))).then(() => setTimeout(() => window.print(), 60));
 }
