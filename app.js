@@ -9,7 +9,7 @@ import { pickExpiry, bindExpiryField, expiryFieldHtml, expiryLabel } from "./exp
 import { openSheet, closeSheet, refreshSheets, toast, confirmBox, promptBox, sheetCount } from "./ui.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 /** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
 const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
 /** Busca un código en todos los productos y sus presentaciones → { p, pres } */
@@ -435,7 +435,7 @@ function derive() {
     const i = {
       stock, vendible, lotes: ls, near, agotado, bajo, reponer: agotado || bajo,
       porVencer: pv > 0, vencido: vc > 0, pv, vc,
-      hay: U.norm([p.nombre, p.principio, p.laboratorio, p.descripcion, p.presentacion, p.proveedor, p.categoria, p.tipo, p.ubicacion, p.notas, ...presList(p).flatMap((x) => [x.codigo, x.nombre]), ...ls.map((l) => l.lote)].join(" ")),
+      hay: U.norm([p.nombre, p.principio, p.laboratorio, p.forma, p.descripcion, p.presentacion, p.proveedor, p.categoria, p.tipo, p.ubicacion, p.notas, ...presList(p).flatMap((x) => [x.codigo, x.nombre]), ...ls.map((l) => l.lote)].join(" ")),
     };
     info.set(p.id, i);
     t.unidades += stock;
@@ -769,7 +769,7 @@ function pcard(p) {
   else if (i.porVencer) badges.push(`<span class="badge warn">${U.venceText(i.near)}</span>`);
   if (i.agotado) badges.push(`<span class="badge danger">Agotado</span>`);
   else if (i.bajo) badges.push(`<span class="badge warn">Stock bajo</span>`);
-  const sub = [p.presentacion, p.principio || p.laboratorio, p.categoria || p.tipo].filter(Boolean).join(" · ");
+  const sub = [[p.forma, p.presentacion].filter(Boolean).join(" "), p.principio || p.laboratorio, p.categoria || p.tipo].filter(Boolean).join(" · ");
   const unit = baseUnit(p), many = hasPres(p) || unit !== "unidad";
   return `<button class="pcard" data-open="${p.id}">
     ${thumb(p)}
@@ -1067,6 +1067,7 @@ function productBody(id) {
   const ventasP = D.ventas.filter((v) => !v.anulada && (v.items || []).some((it) => it.productoId === id)).slice(0, 6);
   const minPres = ps.find((x) => x.id === p.stockMinPor) || ps[0];
   const rows = [
+    ["pill", "Forma farmacéutica", p.forma],
     ["pill", "Principio activo", p.principio],
     ["store", "Laboratorio", p.laboratorio],
     ["box", "Detalle", p.presentacion],
@@ -1082,7 +1083,7 @@ function productBody(id) {
       ${p.foto ? `<img src="${p.foto}" alt="">` : ic(p.tipo === "Tienda" ? "store" : "pill")}
     </button>
     <div class="pd-head">
-      <div class="chips-inline">${p.tipo ? `<span class="tag ${p.tipo === "Tienda" ? "t" : "f"}">${esc(p.tipo)}</span>` : ""}${p.receta ? `<span class="tag rx-tag">Receta</span>` : ""}${p.categoria ? `<span class="tag">${esc(p.categoria)}</span>` : ""}</div>
+      <div class="chips-inline">${p.tipo ? `<span class="tag ${p.tipo === "Tienda" ? "t" : "f"}">${esc(p.tipo)}</span>` : ""}${p.forma ? `<span class="tag">${esc(p.forma)}</span>` : ""}${p.receta ? `<span class="tag rx-tag">Receta</span>` : ""}${p.categoria ? `<span class="tag">${esc(p.categoria)}</span>` : ""}</div>
       <div class="pd-price">${precio ? money(precio) : '<span class="muted">Sin precio</span>'}${ps.length > 1 || unit !== "unidad" ? `<small> / ${esc(unit)}</small>` : ""}</div>
       ${costo ? `<small class="muted">Costo ${money(costo)}${margen !== null ? ` · margen ${Math.round(margen)}%` : ""}</small>` : ""}
     </div>
@@ -1122,10 +1123,12 @@ function productBody(id) {
   }).join("")}</div>`
   : `<div class="empty-inline">${ic("box")} Sin stock. Toca <b>Stock</b> para agregar.</div>`}
 
-  ${rows.length || p.descripcion || p.notas ? `<h4 class="sub">Información</h4>
+  ${p.tipo === "Farmacia" ? `<h4 class="sub">Ficha del medicamento</h4>${fichaHtml(p)}` : ""}
+
+  ${rows.length || (p.descripcion && p.tipo !== "Farmacia") || p.notas ? `<h4 class="sub">Información</h4>
   <div class="card flush info">
     ${rows.map(([icn, l, v]) => `<div class="info-row">${ic(icn)}<span><small>${l}</small><b>${esc(v)}</b></span></div>`).join("")}
-    ${p.descripcion ? `<div class="info-row">${ic("info")}<span><small>Uso o descripción</small><p>${esc(p.descripcion)}</p></span></div>` : ""}
+    ${p.descripcion && p.tipo !== "Farmacia" ? `<div class="info-row">${ic("info")}<span><small>Uso o descripción</small><p>${esc(p.descripcion)}</p></span></div>` : ""}
     ${p.notas ? `<div class="info-row">${ic("edit")}<span><small>Notas</small><p>${esc(p.notas)}</p></span></div>` : ""}
   </div>` : ""}
 
@@ -1143,6 +1146,41 @@ function viewPhoto(p) {
 }
 
 // ───────────────────────── Hoja: Formulario de producto ─────────────────────────
+// Formas farmacéuticas frecuentes → unidad sugerida para contar el stock.
+const FORMAS = [
+  ["Tableta", "tableta"], ["Cápsula", "cápsula"], ["Comprimido", "comprimido"], ["Gragea", "gragea"],
+  ["Jarabe", "frasco"], ["Suspensión", "frasco"], ["Gotas", "frasco"], ["Solución", "frasco"],
+  ["Ampolla", "ampolla"], ["Inyectable", "ampolla"], ["Crema", "tubo"], ["Gel", "tubo"], ["Pomada", "tubo"],
+  ["Óvulo", "óvulo"], ["Supositorio", "supositorio"], ["Sublingual (SL)", "tableta"], ["Pastilla", "pastilla"],
+  ["Polvo / sobre", "sobre"], ["Spray", "frasco"], ["Colirio", "frasco"], ["Parche", "parche"], ["Inhalador", "inhalador"],
+];
+const FICHA = [
+  ["dosis", "Dosis recomendada", "Ej.: Adultos 1 tableta cada 8 h. Niños según peso…", "pill"],
+  ["contraindicaciones", "Contraindicaciones", "¿Quién no debe tomarlo?", "alert"],
+  ["efectos", "Efectos secundarios", "Posibles reacciones…", "activity"],
+  ["advertencias", "Advertencias y precauciones", "Embarazo, lactancia, alcohol, interacciones…", "info"],
+  ["conservacion", "Conservación", "Ej.: Lugar fresco, menor a 30 °C", "box"],
+];
+const hasFicha = (p) => p && p.tipo === "Farmacia" && !!(p.descripcion || FICHA.some(([k]) => p[k]));
+
+function fichaHtml(p) {
+  const items = [["descripcion", "Para qué sirve", "", "check"], ...FICHA].filter(([k]) => p[k]);
+  if (!items.length) return `<div class="empty-inline">${ic("info")} Aún no hay ficha. Toca <b>Editar</b> para agregarla.</div>`;
+  return `<div class="card flush ficha">${items.map(([k, l, , icn]) => `
+    <div class="info-row ${k === "contraindicaciones" || k === "advertencias" ? "warn-row" : ""}">${ic(icn)}<span><small>${l}</small><p>${esc(p[k])}</p></span></div>`).join("")}</div>
+    <p class="hint mt">Información cargada por la farmacia. Ante dudas, consulta el prospecto o a un profesional de salud.</p>`;
+}
+function openFicha(pid) {
+  const p = D.byId.get(pid);
+  if (!p) return;
+  openSheet({
+    title: p.nombre,
+    cls: "tall",
+    body: `<div class="chips-inline mb">${p.forma ? `<span class="tag f">${esc(p.forma)}</span>` : ""}${p.principio ? `<span class="tag">${esc(p.principio)}</span>` : ""}${p.presentacion ? `<span class="tag">${esc(p.presentacion)}</span>` : ""}${p.receta ? `<span class="tag rx-tag">Receta</span>` : ""}</div>${fichaHtml(p)}`,
+    refresh(el) { const q = D.byId.get(pid); if (q) el.querySelector(".sheet-body").innerHTML = `${fichaHtml(q)}`; },
+  });
+}
+
 const PRES_SUGERIDAS = [["tira", 10], ["blíster", 10], ["caja", 100], ["paquete", 12], ["frasco", 30], ["sobre", 1], ["docena", 12]];
 
 function presRowHtml(x, unit) {
@@ -1202,6 +1240,10 @@ function openProductForm(id = null, preset = {}) {
         <label class="field"><span>Principio activo</span><input name="principio" value="${esc(p.principio)}" placeholder="Ej.: ibuprofeno"></label>
         <label class="field"><span>Laboratorio</span><input name="laboratorio" value="${esc(p.laboratorio)}" list="dl-lab" placeholder="Ej.: Bagó"></label>
       </div>
+      <div class="field" data-farma><span>Forma farmacéutica</span>
+        <div class="forma-chips" data-formas>${FORMAS.map(([n]) => `<button type="button" class="chip sm ${p.forma === n ? "on" : ""}" data-forma="${esc(n)}">${esc(n)}</button>`).join("")}<button type="button" class="chip sm ${p.forma && !FORMAS.some(([n]) => n === p.forma) ? "on" : ""}" data-forma="__otra">Otra…</button></div>
+        <input name="forma" value="${esc(p.forma || "")}" placeholder="Escribe la forma" ${p.forma && !FORMAS.some(([n]) => n === p.forma) ? "" : "hidden"} data-formaotra>
+      </div>
       <label class="switch" data-farma><input type="checkbox" name="receta" ${p.receta ? "checked" : ""}><span class="sw"></span><span><b>Requiere receta</b><small>Te lo recordará al venderlo</small></span></label>
 
       <fieldset class="box">
@@ -1251,10 +1293,16 @@ function openProductForm(id = null, preset = {}) {
         <label class="field"><span>N.º de lote <i>(opcional)</i></span><input name="lote" placeholder="Ej.: L2311"></label>
       </fieldset>` : ""}
 
-      <details class="more-fields" ${p.proveedor || p.descripcion || p.notas ? "open" : ""}>
+      <details class="more-fields ficha-box" data-farma ${hasFicha(p) ? "open" : ""}>
+        <summary>${ic("info")} Ficha del medicamento <i>(para qué sirve, dosis…)</i> ${ic("down")}</summary>
+        <div data-fichaslot></div>
+        ${FICHA.map(([k, l, ph]) => `<label class="field"><span>${l}</span><textarea name="${k}" rows="2" placeholder="${esc(ph)}">${esc(p[k] || "")}</textarea></label>`).join("")}
+      </details>
+
+      <details class="more-fields" ${p.proveedor || p.notas || (p.descripcion && p.tipo !== "Farmacia") ? "open" : ""}>
         <summary>Proveedor, uso y notas ${ic("down")}</summary>
         <label class="field"><span>Proveedor</span><input name="proveedor" value="${esc(p.proveedor)}" list="dl-prov" placeholder="Nombre del proveedor"></label>
-        <label class="field"><span>Uso o descripción</span><textarea name="descripcion" rows="3" placeholder="¿Para qué sirve? Detalles útiles…">${esc(p.descripcion)}</textarea></label>
+        <label class="field" data-descfield><span data-desclabel>Uso o descripción</span><textarea name="descripcion" rows="3" placeholder="¿Para qué sirve? Detalles útiles…">${esc(p.descripcion)}</textarea></label>
         <label class="field"><span>Notas</span><textarea name="notas" rows="2" placeholder="Opcional">${esc(p.notas)}</textarea></label>
       </details>
       ${!isNew ? `<button type="button" class="btn ghost block danger-t mt" data-del>${ic("trash")} Eliminar producto</button>` : ""}
@@ -1267,7 +1315,30 @@ function openProductForm(id = null, preset = {}) {
     mount(el) {
       const f = el.querySelector("form");
       let tipo = p.tipo || "Farmacia";
-      const farma = () => el.querySelectorAll("[data-farma]").forEach((x) => (x.hidden = tipo !== "Farmacia"));
+      const descField = el.querySelector("[data-descfield]");
+      const descHome = descField.parentElement, descNext = descField.nextElementSibling;
+      const farma = () => {
+        el.querySelectorAll("[data-farma]").forEach((x) => (x.hidden = tipo !== "Farmacia"));
+        // En farmacia, "para qué sirve" va dentro de la ficha del medicamento.
+        if (tipo === "Farmacia") { el.querySelector("[data-fichaslot]").append(descField); el.querySelector("[data-desclabel]").textContent = "Para qué sirve (indicaciones)"; }
+        else { descHome.insertBefore(descField, descNext); el.querySelector("[data-desclabel]").textContent = "Uso o descripción"; }
+      };
+      // Forma farmacéutica: un toque; si la unidad era "unidad", se sugiere la que corresponde.
+      el.querySelector("[data-formas]").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-forma]");
+        if (!b) return;
+        const otra = el.querySelector("[data-formaotra]");
+        const was = b.classList.contains("on");
+        el.querySelectorAll("[data-forma]").forEach((x) => x.classList.remove("on"));
+        if (was) { f.forma.value = ""; otra.hidden = true; return; }
+        b.classList.add("on");
+        if (b.dataset.forma === "__otra") { otra.hidden = false; f.forma.value = ""; otra.focus(); return; }
+        otra.hidden = true;
+        f.forma.value = b.dataset.forma;
+        const sug = FORMAS.find(([n]) => n === b.dataset.forma)?.[1];
+        const cur = f.unidad.value.trim().toLowerCase();
+        if (sug && (!cur || cur === "unidad" || FORMAS.some(([, u]) => u === cur))) { f.unidad.value = sug; f.unidad.dispatchEvent(new Event("input")); }
+      });
       el.querySelectorAll("[data-tipo] [data-v]").forEach((b) => (b.onclick = () => {
         tipo = b.dataset.v;
         el.querySelectorAll("[data-tipo] [data-v]").forEach((x) => x.classList.toggle("on", x === b));
@@ -1447,6 +1518,8 @@ function openProductForm(id = null, preset = {}) {
           presentacion: f.presentacion.value.trim(), categoria: f.categoria.value.trim(),
           ubicacion: f.ubicacion.value.trim(), proveedor: f.proveedor.value.trim(),
           descripcion: f.descripcion.value.trim(), notas: f.notas.value.trim(),
+          forma: tipo === "Farmacia" ? f.forma.value.trim() : "",
+          ...Object.fromEntries(FICHA.map(([k]) => [k, tipo === "Farmacia" ? f[k].value.trim() : ""])),
           ...stamp(),
         };
         const ops = [];
@@ -1711,6 +1784,8 @@ function openCart() {
       const items = el.querySelector("[data-items]");
       items.addEventListener("click", (e) => {
         if (e.target.closest("[data-cscan2]")) return quickScan();
+        const fb = e.target.closest("[data-ficha]");
+        if (fb) return openFicha(fb.dataset.ficha);
         const b = e.target.closest("[data-step],[data-rmitem],[data-setpres]");
         if (!b) return;
         const k = b.closest("[data-item]").dataset.item;
@@ -1764,7 +1839,7 @@ function paintItems(el) {
       return `<div class="citem" data-item="${esc(k)}">
         ${thumb(p, "sm")}
         <div class="citem-main">
-          <div class="row"><b class="grow">${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b><button class="icon-btn xs" data-rmitem aria-label="Quitar">${ic("x")}</button></div>
+          <div class="row"><b class="grow">${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b>${hasFicha(p) ? `<button class="ficha-btn" data-ficha="${p.id}">${ic("info")} Ficha</button>` : ""}<button class="icon-btn xs" data-rmitem aria-label="Quitar">${ic("x")}</button></div>
           ${ps.length > 1 ? `<div class="pres-chips">${ps.map((x) => `<button type="button" class="chip sm ${x.id === it.pres ? "on" : ""}" data-setpres="${x.id}">${esc(x.nombre)}${x.factor > 1 ? ` <i>×${qty(x.factor)}</i>` : ""}</button>`).join("")}</div>` : ""}
           <div class="citem-ctrl">
             <div class="stepper">
