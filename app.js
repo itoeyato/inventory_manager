@@ -11,7 +11,7 @@ import { layerCount, popLayers } from "./layers.js";
 import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials } from "./avatar.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.6.0";
+const VERSION = "1.7.0";
 /** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
 const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
 /** Busca un código en todos los productos y sus presentaciones → { p, pres } */
@@ -567,6 +567,8 @@ document.addEventListener("click", (e) => {
   if (a === "vender") openCart();
   else if (a === "nuevo") openProductForm();
   else if (a === "actividad") openActivity();
+  else if (a === "cierre") openCierre();
+  else if (a === "pedido") openPedido();
 });
 
 function go(view) {
@@ -851,7 +853,10 @@ function viewInicio() {
         <span class="mini-txt"><b>${esc(a.p.nombre)}</b><small>${esc(a.p.presentacion || a.p.tipo || "")}</small></span>
         <span class="badge ${a.kind}">${esc(a.text)}</span>
       </button>`).join("")}</div>
-    ${D.alerts.length > 6 ? `<button class="link-row" data-go="productos:reponer">Ver todos ${ic("chev")}</button>` : ""}
+    <div class="row card-actions">
+      ${D.alerts.length > 6 ? `<button class="link-row" data-go="productos:reponer">Ver todos ${ic("chev")}</button>` : ""}
+      ${D.t.reponer ? `<button class="link-row" data-act="pedido">${ic("truck")} Hacer pedido</button>` : ""}
+    </div>
   </section>` : ""}
 
   ${recent.length ? `
@@ -922,7 +927,7 @@ function viewProductos() {
     <div class="chips" role="tablist">${FILTROS.map(([v, l]) => `<button data-f="${v}" class="chip ${S.filtro === v ? "on" : ""}">${l}<span data-fc="${v}"></span></button>`).join("")}</div>
   </header>
   <div class="list-tools">
-    <span class="muted small" id="pcount"></span>
+    <span class="row gap-s"><span class="muted small" id="pcount"></span><button class="btn ghost sm" data-act="pedido" id="pedidoBtn" hidden>${ic("truck")} Hacer pedido</button></span>
     <label class="sort">${ic("sort")}
       <select id="orden">
         ${[["nombre", "Nombre A–Z"], ["stock", "Menos stock"], ["vence", "Vence antes"], ["precio", "Mayor precio"], ["vendidos", "Más vendidos"], ["reciente", "Recién agregados"]]
@@ -974,6 +979,7 @@ function paintProductList() {
   const cnt = { reponer: D.t.reponer, vencer: D.prods.filter((p) => D.info.get(p.id).porVencer).length, vencidos: D.prods.filter((p) => D.info.get(p.id).vencido).length, sinstock: D.t.agotados };
   document.querySelectorAll("[data-fc]").forEach((s) => { const n = cnt[s.dataset.fc]; s.textContent = n ? n : ""; });
   $("#pcount").textContent = `${list.length} producto${list.length === 1 ? "" : "s"}`;
+  $("#pedidoBtn").hidden = !(S.filtro === "reponer" && D.t.reponer);
   if (!list.length) {
     box.innerHTML = D.prods.length
       ? `<div class="empty-state">${ic("search")}<p>No hay productos que coincidan.</p>${S.q ? `<button class="btn ghost sm" data-newcode>${ic("plus")} Crear “${esc(S.q)}”</button>` : ""}</div>`
@@ -1066,6 +1072,7 @@ function viewVentas() {
   <header class="page-head">
     <div class="ph-row"><h1>Ventas</h1><button class="icon-btn" data-sync aria-label="Estado"></button><button class="icon-btn solid" data-act="vender" aria-label="Nueva venta">${ic("plus")}</button></div>
     ${segHtml("sales", [["hoy", "Hoy"], ["semana", "Semana"], ["mes", "Mes"], ["30d", "30 días"], ["todo", "Año"]], S.salesPeriod)}
+    <button class="btn ghost block cierre-btn" data-act="cierre">${ic("wallet")} Cierre de caja del día</button>
   </header>
   <section class="card">
     <p class="muted small">${periodLabel(S.salesPeriod)}</p>
@@ -1439,6 +1446,30 @@ const presAddHtml = (tipo) => (PRES_POR_TIPO[tipo] || PRES_POR_TIPO.Farmacia)
   .map(([n, f]) => `<button type="button" class="chip sm" data-padd="${n}" data-pf="${f}">${ic("plus")} ${n} <i>×${f}</i></button>`).join("")
   + `<button type="button" class="chip sm" data-padd="" data-pf="">${ic("plus")} Otra…</button>`;
 
+/** Foto: tomar con la cámara o elegir de la galería. Devuelve un File, "remove" o null. */
+function pickPhoto(hasPhoto) {
+  return new Promise((resolve) => {
+    let result = null;
+    openSheet({
+      title: "Foto del producto",
+      cls: "dialog",
+      body: `<div class="photo-actions-list">
+        <label class="act-btn">${ic("camera")}<span><b>Tomar foto</b><small>Abre la cámara</small></span><input type="file" accept="image/*" capture="environment" hidden></label>
+        <label class="act-btn">${ic("image")}<span><b>Elegir de la galería</b><small>Una foto que ya tienes</small></span><input type="file" accept="image/*" hidden></label>
+        ${hasPhoto ? `<button type="button" class="act-btn danger" data-rmphoto>${ic("trash")}<span><b>Quitar foto</b></span></button>` : ""}
+      </div>`,
+      mount(el) {
+        el.querySelectorAll("input[type=file]").forEach((inp) => (inp.onchange = () => {
+          const f = inp.files?.[0];
+          if (f) { result = f; closeSheet(); }
+        }));
+        el.querySelector("[data-rmphoto]")?.addEventListener("click", () => { result = "remove"; closeSheet(); });
+      },
+      onClose: () => resolve(result),
+    });
+  });
+}
+
 /** Hoja para elegir una opción de una lista (con "Otra…" opcional). Devuelve el texto, "" para ninguna o null si se cancela. */
 function pickOption({ title, options, value = "", other = true }) {
   return new Promise((resolve) => {
@@ -1552,15 +1583,11 @@ function openProductForm(id = null, preset = {}) {
     body: `
     <form class="pform" novalidate autocomplete="off">
       <div class="photo-name">
-        <label class="photo-box ${foto ? "has" : ""}" title="Foto">
-          <input type="file" accept="image/*" data-cam hidden>
+        <button type="button" class="photo-box ${foto ? "has" : ""}" data-photo aria-label="Foto del producto">
           <span class="photo-img">${foto ? `<img src="${foto}" alt="">` : `${ic("camera")}<small>Foto</small>`}</span>
-        </label>
+          <span class="photo-edit" ${foto ? "" : "hidden"}>${ic("edit")}</span>
+        </button>
         <label class="field grow"><span>Nombre del producto</span><input name="nombre" value="${esc(p.nombre)}" placeholder="Ej.: Paracetamol 500 mg" autocapitalize="sentences" required></label>
-      </div>
-      <div class="photo-tools" data-phototools ${foto ? "" : "hidden"}>
-        <label class="link sm">${ic("camera")} Cambiar foto<input type="file" accept="image/*" data-cam hidden></label>
-        <button type="button" class="link sm danger-t" data-nofoto>${ic("trash")} Quitar</button>
       </div>
 
       <div class="seg full" data-tipo>${["Farmacia", "Tienda"].map((t) => `<button type="button" data-v="${t}" class="${p.tipo === t ? "on" : ""}">${ic(t === "Farmacia" ? "pill" : "store")} ${t}</button>`).join("")}</div>
@@ -1740,17 +1767,16 @@ function openProductForm(id = null, preset = {}) {
         foto = src;
         el.querySelector(".photo-img").innerHTML = src ? `<img src="${src}" alt="">` : `${ic("camera")}<small>Foto</small>`;
         el.querySelector(".photo-box").classList.toggle("has", !!src);
-        el.querySelector("[data-phototools]").hidden = !src;
+        el.querySelector(".photo-edit").hidden = !src;
       };
-      el.querySelectorAll("[data-cam]").forEach((inp) => (inp.onchange = async () => {
-        const file = inp.files[0];
-        inp.value = "";
-        if (!file) return;
+      el.querySelector("[data-photo]").onclick = async () => {
+        const r = await pickPhoto(!!foto);
+        if (!r) return;
+        if (r === "remove") return setFoto("");
         el.querySelector(".photo-box").classList.add("busy");
-        try { setFoto(await U.shrinkImage(file)); } catch { toast("No se pudo leer la foto", { type: "error" }); }
+        try { setFoto(await U.shrinkImage(r)); } catch { toast("No se pudo leer la foto", { type: "error" }); }
         el.querySelector(".photo-box").classList.remove("busy");
-      }));
-      el.querySelector("[data-nofoto]").onclick = () => setFoto("");
+      };
       paintUnitChips();
 
       // ── Presentaciones ──
@@ -2095,7 +2121,11 @@ function openCart() {
         </div>
       </div>`,
     footer: `<div class="cart-foot"><div class="cart-total"><small data-tsub></small><b data-total></b></div><button class="btn primary lg" data-pay>${ic("check")} Cobrar</button></div>`,
-    refresh(el) { paintItems(el); },
+    refresh(el) {
+      // Si alguien está escribiendo una cantidad o precio, no se repinta la lista (no se pierde el teclado).
+      if (document.activeElement?.closest?.("[data-items]") && [...cart.items.values()].every((it) => D.byId.has(it.pid))) { paintAllRows(el); paintTotals(el); }
+      else paintItems(el);
+    },
     mount(el) {
       const q = el.querySelector("[data-cq]");
       const res = el.querySelector("[data-results]");
@@ -2645,4 +2675,199 @@ async function createInvite() {
   S.negocio.invite = code;
   render(true);
   return code;
+}
+
+// ───────────────────────── Compartir texto ─────────────────────────
+async function shareText(text, okMsg = "Copiado. Pégalo en WhatsApp.") {
+  if (navigator.share) {
+    try { await navigator.share({ text }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  try { await navigator.clipboard.writeText(text); toast(okMsg); }
+  catch { promptBox({ title: "Copia este texto", label: "Mantén presionado para copiarlo", value: text, ok: "Listo" }); }
+}
+const personName = (v) => S.perfiles.get(v.uid || "")?.nombre || v.por || "Sin nombre";
+
+// ───────────────────────── Cierre de caja ─────────────────────────
+function cierreData(day) {
+  const from = U.parseDay(day).getTime();
+  const to = new Date(U.parseDay(day).getFullYear(), U.parseDay(day).getMonth(), U.parseDay(day).getDate() + 1).getTime();
+  const vs = D.ventas.filter((v) => v.t >= from && v.t < to);
+  const ok = vs.filter((v) => !v.anulada);
+  const r = { day, n: ok.length, anuladas: vs.length - ok.length, anuladoTotal: 0, total: 0, art: 0, gan: 0, conCosto: false, met: {}, per: new Map(), prod: new Map() };
+  for (const v of vs) if (v.anulada) r.anuladoTotal += num(v.total);
+  for (const v of ok) {
+    const t = num(v.total);
+    r.total += t;
+    const m = v.metodo || "Efectivo";
+    r.met[m] = (r.met[m] || 0) + t;
+    const k = v.uid || v.por || "?";
+    const pe = r.per.get(k) || { name: personName(v), uid: v.uid, n: 0, total: 0 };
+    pe.n++; pe.total += t; r.per.set(k, pe);
+    for (const it of v.items || []) {
+      const q = num(it.cantidad);
+      r.art += q;
+      if (num(it.costo) > 0) { r.conCosto = true; r.gan += (num(it.precio) - num(it.costo)) * q; }
+      const pk = it.productoId + "|" + (it.presId || "");
+      const pr = r.prod.get(pk) || { name: it.nombre + (it.presentacion && num(it.factor) > 1 ? ` (${it.presentacion})` : ""), unit: it.presentacion && num(it.factor) > 1 ? it.presentacion : "", q: 0, total: 0 };
+      pr.q += q; pr.total += q * num(it.precio); r.prod.set(pk, pr);
+    }
+  }
+  r.prods = [...r.prod.values()].sort((a, b) => b.total - a.total);
+  r.pers = [...r.per.values()].sort((a, b) => b.total - a.total);
+  return r;
+}
+
+function openCierre() {
+  let day = U.today();
+  const shift = (n) => { const d = U.parseDay(day); d.setDate(d.getDate() + n); day = U.isoDay(d); };
+  const body = () => {
+    const r = cierreData(day);
+    const isToday = day === U.today();
+    const metRows = METODOS.filter((m) => r.met[m.id]).map((m) => {
+      const v = r.met[m.id];
+      return `<div class="cz-row">${ic(m.icon)}<span class="grow"><b>${m.id}</b><span class="meter"><i style="width:${r.total ? (v / r.total) * 100 : 0}%"></i></span></span><b>${money(v)}</b></div>`;
+    }).join("");
+    return `
+    <div class="cz-nav">
+      <button class="icon-btn" data-czd="-1" aria-label="Día anterior">${ic("chev", "flip-x")}</button>
+      <div class="cz-day"><b>${U.dayLabel(U.parseDay(day).getTime())}</b><small>${U.longDate(U.parseDay(day))}</small></div>
+      <button class="icon-btn" data-czd="1" aria-label="Día siguiente" ${isToday ? "disabled" : ""}>${ic("chev")}</button>
+    </div>
+    ${r.n ? `
+    <div class="cz-total"><small>Total vendido</small><div class="big-num">${money(r.total)}</div></div>
+    <div class="kpi-row boxed">
+      <div><small>Ventas</small><b>${r.n}</b></div>
+      <div><small>Artículos</small><b>${qty(r.art)}</b></div>
+      <div><small>Promedio</small><b>${money(r.total / r.n)}</b></div>
+      ${r.conCosto ? `<div><small>Ganancia</small><b class="green-t">${money(r.gan)}</b></div>` : ""}
+    </div>
+    <h4 class="sub">Cómo pagaron</h4>
+    <div class="card flush cz-list">${metRows}</div>
+    ${r.met.Efectivo ? `<p class="hint mt">${ic("cash")} En caja debería haber <b>${money(r.met.Efectivo)}</b> en efectivo por las ventas del día.</p>` : ""}
+    ${r.pers.length > 1 || S.mode === "cloud" ? `<h4 class="sub">Quién vendió</h4>
+    <div class="card flush cz-list">${r.pers.map((x) => `<div class="cz-row">${avatarHtml(S.perfiles.get(x.uid || "") || { nombre: x.name }, "sm")}<span class="grow"><b>${esc(x.name)}</b><small>${x.n} venta${x.n === 1 ? "" : "s"}</small></span><b>${money(x.total)}</b></div>`).join("")}</div>` : ""}
+    <h4 class="sub">Productos vendidos</h4>
+    <div class="card flush cz-list">${r.prods.map((x) => `<div class="cz-row"><span class="cz-q">${qty(x.q)}</span><span class="grow"><b>${esc(x.name)}</b></span><b>${money(x.total)}</b></div>`).join("")}</div>
+    ${r.anuladas ? `<p class="hint mt">${r.anuladas} venta${r.anuladas > 1 ? "s" : ""} anulada${r.anuladas > 1 ? "s" : ""} (${money(r.anuladoTotal)}), no se cuenta${r.anuladas > 1 ? "n" : ""} en el total.</p>` : ""}`
+    : `<div class="empty-state">${ic("receipt")}<p>No hubo ventas este día.</p></div>`}`;
+  };
+  const text = () => {
+    const r = cierreData(day);
+    const L = [`*Cierre de caja — ${S.negocio.nombre || "Mi negocio"}*`, U.longDate(U.parseDay(day)), ""];
+    if (!r.n) L.push("Sin ventas.");
+    else {
+      L.push(`Total: *${money(r.total)}* (${r.n} venta${r.n === 1 ? "" : "s"}, ${qty(r.art)} artículos)`);
+      for (const m of METODOS) if (r.met[m.id]) L.push(`• ${m.id}: ${money(r.met[m.id])}`);
+      if (r.conCosto) L.push(`Ganancia estimada: ${money(r.gan)}`);
+      if (r.pers.length > 1 || S.mode === "cloud") { L.push("", "Por persona:"); for (const x of r.pers) L.push(`• ${x.name}: ${money(x.total)} (${x.n})`); }
+      if (r.anuladas) L.push("", `Anuladas: ${r.anuladas} (${money(r.anuladoTotal)})`);
+    }
+    return L.join("\n");
+  };
+  openSheet({
+    title: "Cierre de caja",
+    cls: "tall",
+    body: body(),
+    footer: `<button class="btn primary block lg" data-czshare>${ic("share")} Compartir resumen</button>`,
+    refresh(el) { el.querySelector(".sheet-body").innerHTML = body(); },
+    mount(el) {
+      el.querySelector(".sheet-body").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-czd]");
+        if (!b || b.disabled) return;
+        shift(+b.dataset.czd);
+        el.querySelector(".sheet-body").innerHTML = body();
+      });
+      el.querySelector("[data-czshare]").onclick = () => shareText(text(), "Resumen copiado. Pégalo en WhatsApp.");
+    },
+  });
+}
+
+// ───────────────────────── Pedido para reponer ─────────────────────────
+function suggestOrder(p) {
+  const i = D.info.get(p.id);
+  const min = num(p.stockMin);
+  const target = Math.max(min * 2, D.sold30.get(p.id) || 0, min + 1, 1);
+  const need = Math.max(Math.ceil(target - i.stock), 1);
+  const list = presList(p);
+  const pres = list.slice().reverse().find((x) => x.factor <= need) || list[0];
+  return { presId: pres.id, qty: Math.max(1, Math.ceil(need / pres.factor)) };
+}
+
+function openPedido() {
+  const items = new Map(); // pid → { on, qty, presId }
+  for (const p of D.prods) if (D.info.get(p.id).reponer) items.set(p.id, { on: true, ...suggestOrder(p) });
+  const groups = () => {
+    const g = new Map();
+    for (const [pid] of items) {
+      const p = D.byId.get(pid);
+      if (!p) continue;
+      const k = p.proveedor || "Sin proveedor";
+      if (!g.has(k)) g.set(k, []);
+      g.get(k).push(p);
+    }
+    return [...g.entries()].sort((a, b) => (a[0] === "Sin proveedor") - (b[0] === "Sin proveedor") || a[0].localeCompare(b[0], "es"));
+  };
+  const lineText = (p) => {
+    const it = items.get(p.id), pres = getPres(p, it.presId);
+    return `• ${p.nombre}${p.presentacion ? " " + p.presentacion : ""} — ${qty(it.qty)} ${plural(pres.nombre, it.qty)}`;
+  };
+  const body = () => {
+    if (!items.size) return `<div class="empty-state">${ic("check")}<p>No hay productos para reponer. ¡Todo en orden!</p></div>`;
+    return `<p class="hint">Cantidades sugeridas según lo que vendiste en 30 días y tu aviso de stock bajo. Puedes cambiarlas.</p>` + groups().map(([prov, ps]) => `
+      <div class="ped-group">
+        <div class="ped-head"><b>${ic("truck")} ${esc(prov)}</b><button class="link sm" data-pshare="${esc(prov)}">${ic("share")} Enviar</button></div>
+        <div class="card flush">${ps.map((p) => {
+          const it = items.get(p.id), i = D.info.get(p.id), list = presList(p);
+          return `<div class="ped-row ${it.on ? "" : "off"}" data-pid="${p.id}">
+            <button class="lbl-check" data-ptoggle aria-label="Incluir">${it.on ? ic("check") : ""}</button>
+            <span class="grow ped-main"><b>${esc(p.nombre)}</b><small class="${i.agotado ? "red" : "amber"}">${i.agotado ? "Agotado" : "Quedan " + esc(breakdown(p, i.stock))}</small></span>
+            <span class="ped-ctrl">
+              <span class="stepper sm"><button data-pq="-1" aria-label="Menos">${ic("minus")}</button><span>${qty(it.qty)}</span><button data-pq="1" aria-label="Más">${ic("plus")}</button></span>
+              ${list.length > 1 ? `<select data-ppres class="ped-sel">${list.map((x) => `<option value="${x.id}" ${x.id === it.presId ? "selected" : ""}>${esc(plural(x.nombre, 2))}</option>`).join("")}</select>` : `<small class="muted">${esc(plural(list[0].nombre, it.qty))}</small>`}
+            </span>
+          </div>`;
+        }).join("")}</div>
+      </div>`).join("");
+  };
+  const text = (onlyProv = null) => {
+    const L = [`*Pedido — ${S.negocio.nombre || "Mi negocio"}*`, U.longDate(), ""];
+    for (const [prov, ps] of groups()) {
+      if (onlyProv && prov !== onlyProv) continue;
+      const lines = ps.filter((p) => items.get(p.id).on).map(lineText);
+      if (!lines.length) continue;
+      if (!onlyProv) L.push(`_${prov}_`);
+      L.push(...lines, "");
+    }
+    return L.join("\n").trim();
+  };
+  openSheet({
+    title: "Pedido para reponer",
+    cls: "tall",
+    body: body(),
+    footer: `<button class="btn primary block lg" data-pedshare ${items.size ? "" : "disabled"}>${ic("share")} Compartir pedido</button>`,
+    mount(el) {
+      const b = el.querySelector(".sheet-body");
+      const repaint = () => { const y = b.scrollTop; b.innerHTML = body(); b.scrollTop = y; };
+      b.addEventListener("click", (e) => {
+        const sh = e.target.closest("[data-pshare]");
+        if (sh) return shareText(text(sh.dataset.pshare), "Pedido copiado. Pégalo en WhatsApp.");
+        const row = e.target.closest("[data-pid]");
+        if (!row) return;
+        const it = items.get(row.dataset.pid);
+        if (e.target.closest("[data-ptoggle]")) { it.on = !it.on; return repaint(); }
+        const q = e.target.closest("[data-pq]");
+        if (q) { it.qty = Math.max(1, it.qty + +q.dataset.pq); repaint(); }
+      });
+      b.addEventListener("change", (e) => {
+        if (!e.target.matches("[data-ppres]")) return;
+        items.get(e.target.closest("[data-pid]").dataset.pid).presId = e.target.value;
+        repaint();
+      });
+      el.querySelector("[data-pedshare]").onclick = () => {
+        const t = text();
+        if (!t.includes("•")) return toast("Elige al menos un producto", { type: "error" });
+        shareText(t, "Pedido copiado. Pégalo en WhatsApp.");
+      };
+    },
+  });
 }

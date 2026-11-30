@@ -6,6 +6,7 @@ import { num, qty } from "./utils.js";
 export function plural(word, n) {
   const w = String(word || "").trim();
   if (!w || Math.abs(num(n)) === 1) return w;
+  if (/^medi[ao] /i.test(w)) return w.split(" ").map((x) => plural(x, 2)).join(" "); // media docena → medias docenas
   const i = w.indexOf(" ");
   const head = i < 0 ? w : w.slice(0, i), tail = i < 0 ? "" : w.slice(i);
   if (head.length <= 2 || /^(kg|gr|ml|lb|cc|mg|oz)$/i.test(head)) return w; // abreviaturas: 2 kg, 3 ml
@@ -14,7 +15,8 @@ export function plural(word, n) {
   if ("aeiouáéó".includes(last)) p = head + "s";
   else if (last === "z") p = head.slice(0, -1) + "ces";
   else if (last === "s" || last === "x") p = head;
-  else p = head.replace(/í(?=[a-z]$)/, "i").replace(/ó(?=n$)/, "o") + "es";
+  else if ("lrndj".includes(last)) p = head.replace(/ó(?=n$)/, "o").replace(/á(?=n$)/, "a") + "es";
+  else p = head + "s"; // pack → packs, display → displays
   return p + tail;
 }
 
