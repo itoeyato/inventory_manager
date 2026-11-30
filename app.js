@@ -11,7 +11,7 @@ import { layerCount, popLayers } from "./layers.js";
 import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials } from "./avatar.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.5.0";
+const VERSION = "1.6.0";
 /** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
 const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
 /** Busca un código en todos los productos y sus presentaciones → { p, pres } */
@@ -637,11 +637,13 @@ function derive() {
   const info = new Map();
   const t = { unidades: 0, valor: 0, costo: 0, porVencer: 0, vencidos: 0, reponer: 0, agotados: 0, bajos: 0 };
   const alerts = [];
-  const cats = new Set(), provs = new Set(), labs = new Set(), marcas = new Set();
+  const cats = new Set(), provs = new Set(), labs = new Set(), marcas = new Set(), principios = new Set(), ubics = new Set();
   for (const p of prods) {
     if (p.categoria) cats.add(p.categoria);
     if (p.laboratorio) labs.add(p.laboratorio);
     if (p.marca) marcas.add(p.marca);
+    if (p.principio) principios.add(p.principio);
+    if (p.ubicacion) ubics.add(p.ubicacion);
     if (p.proveedor) provs.add(p.proveedor);
     const ls = (lotesBy.get(p.id) || []).filter((l) => num(l.cantidad) > 0).sort(fefo);
     let stock = 0, vendible = 0, near = null, pv = 0, vc = 0;
@@ -686,7 +688,7 @@ function derive() {
     if (v.anulada || v.t < since30) continue;
     for (const it of v.items || []) sold30.set(it.productoId, (sold30.get(it.productoId) || 0) + itemUnits(it));
   }
-  D = { prods, info, t, alerts, ventas, sold30, cats: [...cats].sort(), provs: [...provs].sort(), labs: [...labs].sort(), marcas: [...marcas].sort(), byId: new Map(prods.map((p) => [p.id, p])) };
+  D = { prods, info, t, alerts, ventas, sold30, cats: [...cats].sort(), provs: [...provs].sort(), labs: [...labs].sort(), marcas: [...marcas].sort(), principios: [...principios].sort(), ubics: [...ubics].sort(), byId: new Map(prods.map((p) => [p.id, p])) };
 }
 
 function periodRange(p) {
@@ -1422,9 +1424,11 @@ const ENVASES = [
 const formasDe = (tipo) => (tipo === "Tienda" ? ENVASES : FORMAS);
 const UNIDADES_SUG = new Set(["unidad", ...FORMAS.map(([, u]) => u), ...ENVASES.map(([, u]) => u)]);
 const PRES_POR_TIPO = {
-  Farmacia: [["tira", 10], ["blíster", 10], ["caja", 100], ["frasco", 30], ["sobre", 1], ["docena", 12]],
-  Tienda: [["pack", 6], ["paquete", 12], ["caja", 24], ["docena", 12], ["fardo", 6], ["display", 20]],
+  Farmacia: [["tira", 10], ["blíster", 10], ["caja", 20], ["caja", 100], ["frasco", 30], ["sobre", 10], ["ampolla", 5], ["paquete", 10], ["docena", 12], ["display", 12], ["bolsa", 100]],
+  Tienda: [["pack", 6], ["media docena", 6], ["docena", 12], ["paquete", 12], ["caja", 24], ["fardo", 6], ["display", 20], ["bolsa", 10], ["tira", 10], ["cajón", 12], ["arroba", 25]],
 };
+const UNIDADES_FARMA = ["unidad", "tableta", "cápsula", "comprimido", "frasco", "ampolla", "sobre", "tubo", "óvulo"];
+const UNIDADES_TIENDA = ["unidad", "botella", "lata", "bolsa", "paquete", "kg", "litro", "pieza", "metro"];
 function formaChipsHtml(tipo, value) {
   const list = formasDe(tipo);
   const known = list.some(([n]) => n === value);
@@ -1432,7 +1436,60 @@ function formaChipsHtml(tipo, value) {
     + `<button type="button" class="chip sm ${value && !known ? "on" : ""}" data-forma="__otra">Otro…</button>`;
 }
 const presAddHtml = (tipo) => (PRES_POR_TIPO[tipo] || PRES_POR_TIPO.Farmacia)
-  .map(([n, f]) => `<button type="button" class="chip" data-padd="${n}" data-pf="${f}">${ic("plus")} ${n}${f > 1 ? ` <i>×${f}</i>` : ""}</button>`).join("");
+  .map(([n, f]) => `<button type="button" class="chip sm" data-padd="${n}" data-pf="${f}">${ic("plus")} ${n} <i>×${f}</i></button>`).join("")
+  + `<button type="button" class="chip sm" data-padd="" data-pf="">${ic("plus")} Otra…</button>`;
+
+/** Hoja para elegir una opción de una lista (con "Otra…" opcional). Devuelve el texto, "" para ninguna o null si se cancela. */
+function pickOption({ title, options, value = "", other = true }) {
+  return new Promise((resolve) => {
+    let result = null;
+    const known = options.includes(value);
+    openSheet({
+      title,
+      cls: "dialog pick",
+      body: `<div class="pick-grid">${options.map((o) => `<button type="button" class="pick-opt ${o === value ? "on" : ""}" data-o="${esc(o)}">${esc(o)}</button>`).join("")}</div>
+        ${other ? `<label class="field mt"><span>¿No está? Escríbelo</span><div class="affix btn-in"><input data-other value="${known ? "" : esc(value)}" placeholder="Ej.: Jalea"><button type="button" class="btn primary sm" data-useother>Usar</button></div></label>` : ""}`,
+      footer: `<button class="btn ghost block" data-none>Sin especificar</button>`,
+      mount(el) {
+        el.querySelector(".pick-grid").addEventListener("click", (e) => {
+          const b = e.target.closest("[data-o]");
+          if (b) { result = b.dataset.o; closeSheet(); }
+        });
+        const use = () => { const v = el.querySelector("[data-other]").value.trim(); if (v) { result = v; closeSheet(); } };
+        el.querySelector("[data-useother]")?.addEventListener("click", use);
+        el.querySelector("[data-other]")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); use(); } });
+        el.querySelector("[data-none]").onclick = () => { result = ""; closeSheet(); };
+      },
+      onClose: () => resolve(result),
+    });
+  });
+}
+
+/** Sugerencias debajo de un campo con lo que ya se escribió antes en otros productos. */
+function bindSuggest(input, values) {
+  if (!values.length) return;
+  const box = document.createElement("div");
+  box.className = "sugg";
+  box.hidden = true;
+  input.closest(".field").append(box);
+  const paint = () => {
+    const q = U.norm(input.value.trim());
+    const list = values.filter((v) => U.norm(v) !== q && (!q || U.norm(v).includes(q))).slice(0, 8);
+    box.innerHTML = list.map((v) => `<button type="button" class="chip sm" data-sv="${esc(v)}">${esc(v)}</button>`).join("");
+    box.hidden = !list.length;
+  };
+  input.addEventListener("focus", paint);
+  input.addEventListener("input", paint);
+  input.addEventListener("blur", () => setTimeout(() => (box.hidden = true), 180));
+  box.addEventListener("pointerdown", (e) => e.preventDefault()); // no perder el foco al tocar
+  box.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sv]");
+    if (!b) return;
+    input.value = b.dataset.sv;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    box.hidden = true;
+  });
+}
 
 const FICHA = [
   ["dosis", "Dosis recomendada", "Ej.: Adultos 1 tableta cada 8 h. Niños según peso…", "pill"],
@@ -1481,7 +1538,6 @@ function openProductForm(id = null, preset = {}) {
   const p = id ? { ...D.byId.get(id) } : { tipo: "Farmacia", ...preset };
   let foto = p.foto || "";
   const isNew = !id;
-  const opt = (arr) => arr.map((x) => `<option value="${esc(x)}">`).join("");
   const unit0 = baseUnit(p);
   const pres0 = presList(p).slice(1);
   const presOf = (pid) => pres0.find((x) => x.id === pid);
@@ -1495,102 +1551,103 @@ function openProductForm(id = null, preset = {}) {
     cls: "tall form",
     body: `
     <form class="pform" novalidate autocomplete="off">
-      <div class="photo-pick">
-        <label class="photo-box ${foto ? "has" : ""}">
-          <input type="file" accept="image/*" capture="environment" data-cam hidden>
-          <span class="photo-img">${foto ? `<img src="${foto}" alt="">` : ic("camera")}</span>
+      <div class="photo-name">
+        <label class="photo-box ${foto ? "has" : ""}" title="Foto">
+          <input type="file" accept="image/*" data-cam hidden>
+          <span class="photo-img">${foto ? `<img src="${foto}" alt="">` : `${ic("camera")}<small>Foto</small>`}</span>
         </label>
-        <div class="photo-actions">
-          <b>Foto del producto</b>
-          <div class="row gap-s">
-            <label class="btn ghost sm">${ic("camera")} Cámara<input type="file" accept="image/*" capture="environment" data-cam hidden></label>
-            <label class="btn ghost sm">${ic("image")} Galería<input type="file" accept="image/*" data-cam hidden></label>
-            <button type="button" class="btn ghost sm danger-t" data-nofoto ${foto ? "" : "hidden"}>${ic("trash")}</button>
-          </div>
-        </div>
+        <label class="field grow"><span>Nombre del producto</span><input name="nombre" value="${esc(p.nombre)}" placeholder="Ej.: Paracetamol 500 mg" autocapitalize="sentences" required></label>
+      </div>
+      <div class="photo-tools" data-phototools ${foto ? "" : "hidden"}>
+        <label class="link sm">${ic("camera")} Cambiar foto<input type="file" accept="image/*" data-cam hidden></label>
+        <button type="button" class="link sm danger-t" data-nofoto>${ic("trash")} Quitar</button>
       </div>
 
-      <label class="field"><span>Nombre del producto *</span><input name="nombre" value="${esc(p.nombre)}" placeholder="Ej.: Paracetamol 500 mg" autocapitalize="sentences" required></label>
-      <div class="field"><span>Tipo</span>
-        <div class="seg full" data-tipo>${["Farmacia", "Tienda"].map((t) => `<button type="button" data-v="${t}" class="${p.tipo === t ? "on" : ""}">${ic(t === "Farmacia" ? "pill" : "store")} ${t}</button>`).join("")}</div>
-      </div>
+      <div class="seg full" data-tipo>${["Farmacia", "Tienda"].map((t) => `<button type="button" data-v="${t}" class="${p.tipo === t ? "on" : ""}">${ic(t === "Farmacia" ? "pill" : "store")} ${t}</button>`).join("")}</div>
 
-      <div class="grid2" data-farma>
-        <label class="field"><span>Principio activo</span><input name="principio" value="${esc(p.principio)}" placeholder="Ej.: ibuprofeno"></label>
-        <label class="field"><span>Laboratorio</span><input name="laboratorio" value="${esc(p.laboratorio)}" list="dl-lab" placeholder="Ej.: Bagó"></label>
+      <div class="field"><span>Se vende y se cuenta por</span>
+        <div class="unit-chips" data-unitchips></div>
+        <input name="unidad" value="${esc(unit0)}" placeholder="Escribe la unidad (ej.: rollo)" autocapitalize="off" data-unitotra hidden>
       </div>
-      <div class="field"><span data-formalabel>${p.tipo === "Tienda" ? "Envase / forma de venta" : "Forma farmacéutica"}</span>
-        <div class="forma-chips" data-formas>${formaChipsHtml(p.tipo, p.forma)}</div>
-        <input name="forma" value="${esc(p.forma || "")}" placeholder="Escribe cuál" ${p.forma && !formasDe(p.tipo).some(([n]) => n === p.forma) ? "" : "hidden"} data-formaotra>
-      </div>
-      <label class="field" data-tienda><span>Marca</span><input name="marca" value="${esc(p.marca || "")}" list="dl-marca" placeholder="Ej.: PIL, Coca-Cola, Arcor"></label>
-      <label class="switch" data-farma><input type="checkbox" name="receta" ${p.receta ? "checked" : ""}><span class="sw"></span><span><b>Requiere receta</b><small>Te lo recordará al venderlo</small></span></label>
-
-      <fieldset class="box">
-        <legend>${ic("tag")} Venta por unidad</legend>
-        <div class="grid2">
-          <label class="field"><span>Unidad más chica</span><input name="unidad" value="${esc(unit0)}" list="dl-unit" placeholder="unidad" autocapitalize="off"></label>
-          <label class="field"><span>Precio por <b data-unitn>${esc(unit0)}</b></span><div class="affix"><em>Bs.</em><input name="precio" inputmode="decimal" value="${esc(U.fieldNum(p.precio))}" placeholder="0,00"></div></label>
-        </div>
-        <label class="field"><span>Código de barras de la <b data-unitn>${esc(unit0)}</b></span>
-          <div class="affix btn-in"><input name="codigo" value="${esc(p.codigo)}" inputmode="numeric" placeholder="Escanea o escribe"><button type="button" class="icon-btn sm" data-gencode aria-label="Generar código propio" title="Generar código propio">${ic("barcode")}</button><button type="button" class="icon-btn sm accent" data-scanfield aria-label="Escanear">${ic("scan")}</button></div>
-        </label>
-        <p class="hint" data-codehint>¿No tiene código? Toca ${ic("barcode")} para crear uno propio y luego imprime su etiqueta.</p>
-        <p class="hint warn-t" data-dup hidden></p>
-      </fieldset>
-
-      <fieldset class="box">
-        <legend>${ic("box")} Presentaciones <i>(tira, caja, paquete…)</i></legend>
-        <p class="hint" data-preshelp>Si también vendes por tira, caja o paquete, agrégalas aquí. El stock se cuenta en ${esc(plural(unit0, 2))}.</p>
-        <div data-prows>${pres0.map((x) => presRowHtml(x, unit0)).join("")}</div>
-        <div class="pres-add">${presAddHtml(p.tipo)}</div>
-      </fieldset>
-
-      <div class="grid2">
-        <label class="field"><span>Costo <i>(opcional)</i></span><div class="affix"><em>Bs.</em><input name="costo" inputmode="decimal" value="${esc(U.fieldNum(costoShown))}" placeholder="0,00"></div></label>
-        <label class="field"><span>Costo por</span><select name="costoPor" data-psel></select></label>
-      </div>
-      <p class="hint" data-margin></p>
-      <div class="grid2">
-        <label class="field"><span>Avisar si quedan</span><input name="stockMin" inputmode="decimal" value="${esc(U.fieldNum(minShown))}" placeholder="Ej.: 5"></label>
-        <label class="field"><span>&nbsp;</span><select name="stockMinPor" data-psel></select></label>
-      </div>
-      <div class="grid2">
-        <label class="field"><span>Detalle</span><input name="presentacion" value="${esc(p.presentacion)}" placeholder="${p.tipo === "Tienda" ? "2 L, 500 g, sabor fresa…" : "500 mg, 120 ml…"}"></label>
-        <label class="field"><span>Categoría</span><input name="categoria" value="${esc(p.categoria)}" list="dl-cat" placeholder="Analgésicos, bebidas…"></label>
-      </div>
-      <label class="field"><span>Ubicación</span><input name="ubicacion" value="${esc(p.ubicacion)}" placeholder="Estante A-2"></label>
+      <label class="field"><span>Precio de venta por <b data-unitn>${esc(unit0)}</b></span><div class="affix big-price"><em>Bs.</em><input name="precio" inputmode="decimal" value="${esc(U.fieldNum(p.precio))}" placeholder="0,00"></div></label>
 
       ${isNew ? `
-      <fieldset class="box">
-        <legend>${ic("box")} Stock inicial</legend>
-        <div class="grid2">
-          <label class="field"><span>Cantidad</span><input name="cantidad" inputmode="decimal" placeholder="0"></label>
-          <label class="field"><span>En</span><select name="cantidadPor" data-psel></select></label>
+      <div class="stock-box">
+        <div class="field"><span>¿Cuántas tienes ahora?</span>
+          <div class="qty-line"><input name="cantidad" inputmode="decimal" placeholder="0" class="qty-in"><select name="cantidadPor" data-psel class="unit-sel"></select></div>
+          <p class="hint" data-cantconv></p>
         </div>
-        <p class="hint" data-cantconv></p>
-        ${expiryFieldHtml("vence", "", "Vence")}
-        <label class="field"><span>N.º de lote <i>(opcional)</i></span><input name="lote" placeholder="Ej.: L2311"></label>
-      </fieldset>` : ""}
+        ${expiryFieldHtml("vence", "", "¿Cuándo vence?")}
+      </div>` : ""}
 
-      <details class="more-fields ficha-box" data-farma ${hasFicha(p) ? "open" : ""}>
-        <summary>${ic("info")} Ficha del medicamento <i>(para qué sirve, dosis…)</i> ${ic("down")}</summary>
-        <div data-fichaslot></div>
-        ${FICHA.map(([k, l, ph]) => `<label class="field"><span>${l}</span><textarea name="${k}" rows="2" placeholder="${esc(ph)}">${esc(p[k] || "")}</textarea></label>`).join("")}
-      </details>
+      <div class="secs">
+        <details class="sec" ${pres0.length ? "open" : ""}>
+          <summary>${ic("box")}<span><b>Presentaciones</b><small data-secsub="pres"></small></span>${ic("down", "sec-chev")}</summary>
+          <div class="sec-body">
+            <p class="hint" data-preshelp></p>
+            <div data-prows>${pres0.map((x) => presRowHtml(x, unit0)).join("")}</div>
+            <div class="pres-add">${presAddHtml(p.tipo)}</div>
+          </div>
+        </details>
 
-      <details class="more-fields" ${p.proveedor || p.notas || (p.descripcion && p.tipo !== "Farmacia") ? "open" : ""}>
-        <summary>Proveedor, uso y notas ${ic("down")}</summary>
-        <label class="field"><span>Proveedor</span><input name="proveedor" value="${esc(p.proveedor)}" list="dl-prov" placeholder="Nombre del proveedor"></label>
-        <label class="field" data-descfield><span data-desclabel>Uso o descripción</span><textarea name="descripcion" rows="3" placeholder="¿Para qué sirve? Detalles útiles…">${esc(p.descripcion)}</textarea></label>
-        <label class="field"><span>Notas</span><textarea name="notas" rows="2" placeholder="Opcional">${esc(p.notas)}</textarea></label>
-      </details>
+        <details class="sec" ${p.codigo ? "open" : ""}>
+          <summary>${ic("barcode")}<span><b>Código de barras</b><small data-secsub="code"></small></span>${ic("down", "sec-chev")}</summary>
+          <div class="sec-body">
+            <div class="affix btn-in"><input name="codigo" value="${esc(p.codigo)}" inputmode="numeric" placeholder="Escanea o escribe el código"><button type="button" class="icon-btn sm accent" data-scanfield aria-label="Escanear">${ic("scan")}</button></div>
+            <button type="button" class="btn ghost block" data-gencode>${ic("barcode")} No tiene código: crear uno propio</button>
+            <p class="hint warn-t" data-dup hidden></p>
+          </div>
+        </details>
+
+        <details class="sec" ${p.forma || p.principio || p.laboratorio || p.receta || p.marca ? "open" : ""}>
+          <summary>${ic("tag")}<span><b data-sectitle="det">Datos del medicamento</b><small data-secsub="det"></small></span>${ic("down", "sec-chev")}</summary>
+          <div class="sec-body">
+            <div class="field"><span data-formalabel>Forma farmacéutica</span>
+              <button type="button" class="pick-btn" data-formapick><span data-formatext></span>${ic("chev", "chev")}</button>
+              <input type="hidden" name="forma" value="${esc(p.forma || "")}">
+            </div>
+            <label class="field" data-farma><span>Principio activo</span><input name="principio" value="${esc(p.principio)}" placeholder="Ej.: ibuprofeno" data-suggest="principios"></label>
+            <label class="field" data-farma><span>Laboratorio</span><input name="laboratorio" value="${esc(p.laboratorio)}" placeholder="Ej.: Bagó, Inti, Ifarbo" data-suggest="labs"></label>
+            <label class="field" data-tienda><span>Marca</span><input name="marca" value="${esc(p.marca || "")}" placeholder="Ej.: PIL, Coca-Cola, Arcor" data-suggest="marcas"></label>
+            <label class="switch" data-farma><input type="checkbox" name="receta" ${p.receta ? "checked" : ""}><span class="sw"></span><span><b>Requiere receta</b><small>Te lo recordará al venderlo</small></span></label>
+          </div>
+        </details>
+
+        <details class="sec" data-farma ${hasFicha(p) ? "open" : ""}>
+          <summary>${ic("info")}<span><b>Para qué sirve y dosis</b><small data-secsub="ficha"></small></span>${ic("down", "sec-chev")}</summary>
+          <div class="sec-body">
+            <div data-fichaslot></div>
+            ${FICHA.map(([k, l, ph]) => `<label class="field"><span>${l}</span><textarea name="${k}" rows="2" placeholder="${esc(ph)}">${esc(p[k] || "")}</textarea></label>`).join("")}
+          </div>
+        </details>
+
+        <details class="sec" ${p.costo || p.stockMin ? "open" : ""}>
+          <summary>${ic("wallet")}<span><b>Costo y aviso de stock bajo</b><small data-secsub="costo"></small></span>${ic("down", "sec-chev")}</summary>
+          <div class="sec-body">
+            <div class="field"><span>¿Cuánto te cuesta?</span>
+              <div class="qty-line"><div class="affix grow"><em>Bs.</em><input name="costo" inputmode="decimal" value="${esc(U.fieldNum(costoShown))}" placeholder="0,00"></div><select name="costoPor" data-psel class="unit-sel"></select></div>
+              <p class="hint" data-margin></p>
+            </div>
+            <div class="field"><span>Avísame cuando queden</span>
+              <div class="qty-line"><input name="stockMin" inputmode="decimal" value="${esc(U.fieldNum(minShown))}" placeholder="Ej.: 5" class="qty-in"><select name="stockMinPor" data-psel class="unit-sel"></select></div>
+            </div>
+          </div>
+        </details>
+
+        <details class="sec" ${p.presentacion || p.categoria || p.ubicacion || p.proveedor || p.notas || (p.descripcion && p.tipo !== "Farmacia") ? "open" : ""}>
+          <summary>${ic("list")}<span><b>Más datos</b><small data-secsub="mas"></small></span>${ic("down", "sec-chev")}</summary>
+          <div class="sec-body">
+            <label class="field"><span>Detalle</span><input name="presentacion" value="${esc(p.presentacion)}" placeholder="${p.tipo === "Tienda" ? "2 L, 500 g, sabor fresa…" : "500 mg, 120 ml…"}"></label>
+            <label class="field"><span>Categoría</span><input name="categoria" value="${esc(p.categoria)}" placeholder="Analgésicos, bebidas…" data-suggest="cats"></label>
+            <label class="field"><span>Ubicación</span><input name="ubicacion" value="${esc(p.ubicacion)}" placeholder="Estante A-2" data-suggest="ubics"></label>
+            <label class="field"><span>Proveedor</span><input name="proveedor" value="${esc(p.proveedor)}" placeholder="Nombre del proveedor" data-suggest="provs"></label>
+            ${isNew ? `<label class="field"><span>N.º de lote</span><input name="lote" placeholder="Ej.: L2311"></label>` : ""}
+            <label class="field" data-descfield><span data-desclabel>Uso o descripción</span><textarea name="descripcion" rows="3" placeholder="¿Para qué sirve? Detalles útiles…">${esc(p.descripcion)}</textarea></label>
+            <label class="field"><span>Notas</span><textarea name="notas" rows="2" placeholder="Opcional">${esc(p.notas)}</textarea></label>
+          </div>
+        </details>
+      </div>
       ${!isNew ? `<button type="button" class="btn ghost block danger-t mt" data-del>${ic("trash")} Eliminar producto</button>` : ""}
-      <datalist id="dl-cat">${opt(D.cats)}</datalist>
-      <datalist id="dl-prov">${opt(D.provs)}</datalist>
-      <datalist id="dl-lab">${opt(D.labs)}</datalist>
-      <datalist id="dl-marca">${opt(D.marcas)}</datalist>
-      <datalist id="dl-unit">${opt(["unidad", "tableta", "cápsula", "comprimido", "ampolla", "sobre", "botella", "lata", "caja", "frasco", "pieza"])}</datalist>
     </form>`,
     footer: `<button class="btn primary block lg" data-save>${ic("check")} ${isNew ? "Guardar producto" : "Guardar cambios"}</button>`,
     mount(el) {
@@ -1598,40 +1655,81 @@ function openProductForm(id = null, preset = {}) {
       let tipo = p.tipo || "Farmacia";
       const descField = el.querySelector("[data-descfield]");
       const descHome = descField.parentElement, descNext = descField.nextElementSibling;
+      const unitChipsFor = (t) => (t === "Tienda" ? UNIDADES_TIENDA : UNIDADES_FARMA);
+      const paintUnitChips = () => {
+        const list = unitChipsFor(tipo), cur = f.unidad.value.trim() || "unidad";
+        const known = list.includes(cur.toLowerCase());
+        el.querySelector("[data-unitchips]").innerHTML = list.map((u) => `<button type="button" class="chip sm ${u === cur.toLowerCase() ? "on" : ""}" data-unit="${esc(u)}">${esc(u)}</button>`).join("")
+          + `<button type="button" class="chip sm ${known ? "" : "on"}" data-unit="__otra">${known ? "Otra…" : esc(cur)}</button>`;
+        if (known) el.querySelector("[data-unitotra]").hidden = true;
+      };
+      el.querySelector("[data-unitchips]").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-unit]");
+        if (!b) return;
+        const otra = el.querySelector("[data-unitotra]");
+        if (b.dataset.unit === "__otra") { otra.hidden = false; if (unitChipsFor(tipo).includes(f.unidad.value.trim())) f.unidad.value = ""; otra.focus(); }
+        else { otra.hidden = true; f.unidad.value = b.dataset.unit; }
+        f.unidad.dispatchEvent(new Event("input"));
+        el.querySelectorAll("[data-unit]").forEach((x) => x.classList.toggle("on", x === b));
+      });
+      const paintForma = () => {
+        const v = f.forma.value;
+        el.querySelector("[data-formatext]").innerHTML = v ? `<b>${esc(v)}</b>` : `<span class="muted">Elegir…</span>`;
+      };
+      el.querySelector("[data-formapick]").onclick = async () => {
+        const r = await pickOption({
+          title: tipo === "Tienda" ? "Envase o forma de venta" : "Forma farmacéutica",
+          options: formasDe(tipo).map(([n]) => n), value: f.forma.value, other: true,
+        });
+        if (r === null) return;
+        f.forma.value = r;
+        paintForma();
+        const sug = formasDe(tipo).find(([n]) => n === r)?.[1];
+        const cur = f.unidad.value.trim().toLowerCase();
+        if (sug && (!cur || UNIDADES_SUG.has(cur))) { f.unidad.value = sug; f.unidad.dispatchEvent(new Event("input")); paintUnitChips(); }
+        updateSecs();
+      };
       const farma = () => {
         el.querySelectorAll("[data-farma]").forEach((x) => (x.hidden = tipo !== "Farmacia"));
         el.querySelectorAll("[data-tienda]").forEach((x) => (x.hidden = tipo !== "Tienda"));
-        // Formas, presentaciones sugeridas y ejemplos según el tipo.
         if (el.dataset.tipoPintado !== tipo) {
           el.dataset.tipoPintado = tipo;
           const known = formasDe(tipo).some(([n]) => n === f.forma.value);
           if (!known && FORMAS.concat(ENVASES).some(([n]) => n === f.forma.value)) f.forma.value = "";
-          el.querySelector("[data-formas]").innerHTML = formaChipsHtml(tipo, f.forma.value);
-          el.querySelector("[data-formaotra]").hidden = !(f.forma.value && !known);
-          el.querySelector("[data-formalabel]").textContent = tipo === "Tienda" ? "Envase / forma de venta" : "Forma farmacéutica";
+          el.querySelector("[data-formalabel]").textContent = tipo === "Tienda" ? "Envase o forma de venta" : "Forma farmacéutica";
+          el.querySelector('[data-sectitle="det"]').textContent = tipo === "Tienda" ? "Marca y envase" : "Datos del medicamento";
           el.querySelector(".pres-add").innerHTML = presAddHtml(tipo);
           f.presentacion.placeholder = tipo === "Tienda" ? "2 L, 500 g, sabor fresa…" : "500 mg, 120 ml…";
+          paintForma();
+          paintUnitChips();
         }
-        // En farmacia, "para qué sirve" va dentro de la ficha del medicamento.
-        if (tipo === "Farmacia") { el.querySelector("[data-fichaslot]").append(descField); el.querySelector("[data-desclabel]").textContent = "Para qué sirve (indicaciones)"; }
+        // En farmacia, "para qué sirve" va junto a la dosis.
+        if (tipo === "Farmacia") { el.querySelector("[data-fichaslot]").append(descField); el.querySelector("[data-desclabel]").textContent = "Para qué sirve"; }
         else { descHome.insertBefore(descField, descNext); el.querySelector("[data-desclabel]").textContent = "Uso o descripción"; }
+        updateSecs();
       };
-      // Forma farmacéutica: un toque; si la unidad era "unidad", se sugiere la que corresponde.
-      el.querySelector("[data-formas]").addEventListener("click", (e) => {
-        const b = e.target.closest("[data-forma]");
-        if (!b) return;
-        const otra = el.querySelector("[data-formaotra]");
-        const was = b.classList.contains("on");
-        el.querySelectorAll("[data-forma]").forEach((x) => x.classList.remove("on"));
-        if (was) { f.forma.value = ""; otra.hidden = true; return; }
-        b.classList.add("on");
-        if (b.dataset.forma === "__otra") { otra.hidden = false; f.forma.value = ""; otra.focus(); return; }
-        otra.hidden = true;
-        f.forma.value = b.dataset.forma;
-        const sug = formasDe(tipo).find(([n]) => n === b.dataset.forma)?.[1];
-        const cur = f.unidad.value.trim().toLowerCase();
-        if (sug && (!cur || UNIDADES_SUG.has(cur))) { f.unidad.value = sug; f.unidad.dispatchEvent(new Event("input")); }
-      });
+      // Resumen de cada sección cerrada, para ver qué hay sin abrirla.
+      function updateSecs() {
+        const set = (k, t) => { const s = el.querySelector(`[data-secsub="${k}"]`); if (s) s.textContent = t; };
+        const pr = [...el.querySelectorAll("[data-prow]")].map((r) => {
+          const n = r.querySelector("[data-pn]").value.trim(), fa = num(r.querySelector("[data-pf]").value);
+          return n ? `${n}${fa > 1 ? " ×" + qty(fa) : ""}` : "";
+        }).filter(Boolean);
+        set("pres", pr.length ? pr.join(" · ") : "¿También lo vendes por tira, caja o paquete?");
+        set("code", f.codigo.value.trim() || "Para venderlo escaneando");
+        const det = tipo === "Tienda" ? [f.marca.value.trim(), f.forma.value] : [f.forma.value, f.principio.value.trim(), f.laboratorio.value.trim(), f.receta.checked ? "con receta" : ""];
+        set("det", det.filter(Boolean).join(" · ") || (tipo === "Tienda" ? "Marca, botella, lata, bolsa…" : "Forma, principio activo, laboratorio, receta"));
+        const fi = FICHA.filter(([k]) => f[k].value.trim()).length + (f.descripcion.value.trim() ? 1 : 0);
+        set("ficha", fi ? `${fi} dato${fi > 1 ? "s" : ""} cargado${fi > 1 ? "s" : ""}` : "Indicaciones, dosis, contraindicaciones…");
+        const c = [num(f.costo.value) ? `costo ${money(num(f.costo.value))}` : "", num(f.stockMin.value) ? `avisar con ${qty(num(f.stockMin.value))}` : ""].filter(Boolean);
+        set("costo", c.join(" · ") || "Para ver tu ganancia y saber cuándo reponer");
+        const m = [f.presentacion.value.trim(), f.categoria.value.trim(), f.ubicacion.value.trim(), f.proveedor.value.trim()].filter(Boolean);
+        set("mas", m.join(" · ") || "Detalle, categoría, ubicación, proveedor, notas");
+      }
+      f.addEventListener("input", updateSecs);
+      f.addEventListener("change", updateSecs);
+      // Sugerencias de lo que ya escribiste antes (solo aparecen si hay algo que sugerir).
+      el.querySelectorAll("[data-suggest]").forEach((inp) => bindSuggest(inp, D[inp.dataset.suggest] || []));
       el.querySelectorAll("[data-tipo] [data-v]").forEach((b) => (b.onclick = () => {
         tipo = b.dataset.v;
         el.querySelectorAll("[data-tipo] [data-v]").forEach((x) => x.classList.toggle("on", x === b));
@@ -1640,9 +1738,9 @@ function openProductForm(id = null, preset = {}) {
       farma();
       const setFoto = (src) => {
         foto = src;
-        el.querySelector(".photo-img").innerHTML = src ? `<img src="${src}" alt="">` : ic("camera");
+        el.querySelector(".photo-img").innerHTML = src ? `<img src="${src}" alt="">` : `${ic("camera")}<small>Foto</small>`;
         el.querySelector(".photo-box").classList.toggle("has", !!src);
-        el.querySelector("[data-nofoto]").hidden = !src;
+        el.querySelector("[data-phototools]").hidden = !src;
       };
       el.querySelectorAll("[data-cam]").forEach((inp) => (inp.onchange = async () => {
         const file = inp.files[0];
@@ -1653,6 +1751,7 @@ function openProductForm(id = null, preset = {}) {
         el.querySelector(".photo-box").classList.remove("busy");
       }));
       el.querySelector("[data-nofoto]").onclick = () => setFoto("");
+      paintUnitChips();
 
       // ── Presentaciones ──
       const unit = () => f.unidad.value.trim() || "unidad";
@@ -1675,7 +1774,7 @@ function openProductForm(id = null, preset = {}) {
         });
         el.querySelectorAll("[data-unitn]").forEach((b) => (b.textContent = unit()));
         el.querySelectorAll("[data-unitp]").forEach((b) => (b.textContent = plural(unit(), 2)));
-        el.querySelector("[data-preshelp]").textContent = `Si también vendes por tira, caja o paquete, agrégalas aquí. El stock se cuenta en ${plural(unit(), 2)}.`;
+        el.querySelector("[data-preshelp]").textContent = `Ejemplo: si una tira trae 10 ${plural(unit(), 2)}, agrega "tira" y pon 10. El stock se sigue contando en ${plural(unit(), 2)}.`;
         const pu = num(f.precio.value);
         rows().forEach((r) => {
           const fa = num(r.querySelector("[data-pf]").value);
@@ -1696,7 +1795,7 @@ function openProductForm(id = null, preset = {}) {
       };
       el.querySelector(".pres-add").addEventListener("click", (e) => {
         const b = e.target.closest("[data-padd]");
-        if (b) addPres(b.dataset.padd, b.dataset.pf === "1" ? "" : b.dataset.pf);
+        if (b) addPres(b.dataset.padd, b.dataset.pf);
       });
       el.querySelector("[data-prows]").addEventListener("click", async (e) => {
         const r = e.target.closest("[data-prow]");
@@ -1742,9 +1841,8 @@ function openProductForm(id = null, preset = {}) {
         const m1 = checkCode(f.codigo.value.trim());
         const h = el.querySelector("[data-dup]");
         h.hidden = !m1; h.textContent = m1;
-        f.codigo.closest(".field").classList.toggle("err", !!m1);
+        f.codigo.closest(".affix").classList.toggle("err", !!m1);
         el.querySelector("[data-gencode]").hidden = !!f.codigo.value.trim();
-        el.querySelector("[data-codehint]").hidden = !!f.codigo.value.trim();
         bad = bad || m1;
         rows().forEach((r) => {
           const c = r.querySelector("[data-pc]").value.trim();
