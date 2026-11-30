@@ -8,6 +8,7 @@ export function plural(word, n) {
   if (!w || Math.abs(num(n)) === 1) return w;
   const i = w.indexOf(" ");
   const head = i < 0 ? w : w.slice(0, i), tail = i < 0 ? "" : w.slice(i);
+  if (head.length <= 2 || /^(kg|gr|ml|lb|cc|mg|oz)$/i.test(head)) return w; // abreviaturas: 2 kg, 3 ml
   const last = head.slice(-1).toLowerCase();
   let p;
   if ("aeiouáéó".includes(last)) p = head + "s";
