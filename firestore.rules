@@ -1,6 +1,7 @@
 rules_version = '2';
-// Reglas de seguridad: solo las personas cuyo correo está en la lista
-// "members" del negocio pueden ver y editar su inventario.
+// Reglas de seguridad del inventario.
+// Solo las personas que están en la lista "members" de un negocio pueden verlo y editarlo.
+// Para entrar, una persona nueva necesita un código de invitación válido.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -14,22 +15,38 @@ service cloud.firestore {
       allow read, write: if signedIn() && request.auth.uid == uid;
     }
 
+    // Invitaciones: se pueden abrir conociendo el código exacto (no se pueden listar).
+    match /invitaciones/{code} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn() && negocio(request.resource.data.nid).owner == request.auth.uid;
+      allow update, delete: if signedIn() && negocio(resource.data.nid).owner == request.auth.uid;
+    }
+
     match /negocios/{nid} {
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
         && myEmail() in request.resource.data.members;
       allow read: if isMember(nid);
-      // El dueño puede cambiar todo (incluida la lista de personas).
-      // Los demás miembros solo el nombre y los días de aviso.
       allow update: if signedIn() && (
+        // El dueño puede cambiar todo.
         resource.data.owner == request.auth.uid ||
+        // Los miembros pueden cambiar el nombre y los días de aviso, no la lista de personas.
         (isMember(nid)
           && request.resource.data.owner == resource.data.owner
-          && request.resource.data.members == resource.data.members)
+          && request.resource.data.members == resource.data.members
+          && request.resource.data.get('invite', '') == resource.data.get('invite', '')) ||
+        // Unirse con un código de invitación válido: solo puede agregarse a sí mismo.
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'joinToken'])
+          && exists(/databases/$(database)/documents/invitaciones/$(request.resource.data.joinToken))
+          && get(/databases/$(database)/documents/invitaciones/$(request.resource.data.joinToken)).data.nid == nid
+          && request.resource.data.members.size() == resource.data.members.size() + 1
+          && request.resource.data.members.hasAll(resource.data.members)
+          && myEmail() in request.resource.data.members)
       );
       allow delete: if signedIn() && resource.data.owner == request.auth.uid;
 
-      // productos, lotes, ventas, actividad
+      // productos, lotes, ventas, actividad y perfiles
       match /{coleccion}/{id} {
         allow read, write: if isMember(nid);
       }

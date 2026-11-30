@@ -8,9 +8,10 @@ import { plural, baseUnit, presList, hasPres, getPres, unitsText, presQtyText, b
 import { pickExpiry, bindExpiryField, expiryFieldHtml, expiryLabel } from "./expiry.js";
 import { openSheet, closeSheet, refreshSheets, toast, confirmBox, promptBox, sheetCount } from "./ui.js";
 import { layerCount, popLayers } from "./layers.js";
+import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials } from "./avatar.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 /** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
 const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
 /** Busca un código en todos los productos y sus presentaciones → { p, pres } */
@@ -38,6 +39,10 @@ const S = {
   user: { uid: "", email: "", name: "" },
   negocio: { id: null, nombre: "Mi negocio", diasAviso: 30, owner: null, members: [] },
   unsubNegocio: null,
+  unsubPerfiles: null,
+  perfiles: new Map(),
+  pendingInvite: null,
+  authBusy: false,
   view: "inicio",
   homePeriod: "hoy",
   salesPeriod: "semana",
@@ -84,9 +89,19 @@ window.addEventListener("online", () => S.store?.updateStatus?.());
 window.addEventListener("offline", () => S.store?.updateStatus?.());
 
 async function boot() {
+  // Enlace de invitación: ?unirse=K7P2-QX9M
+  const invParam = new URLSearchParams(location.search).get("unirse");
+  if (invParam) {
+    const c = parseInvite(invParam);
+    if (c) sessionStorage.setItem("inv-invite", c);
+    history.replaceState(null, "", location.pathname);
+  }
+  S.pendingInvite = sessionStorage.getItem("inv-invite") || null;
   if (!cloudEnabled) {
     S.mode = "local";
     S.user.name = localStorage.getItem("inv-user") || "";
+    const lp = JSON.parse(localStorage.getItem("inv-perfil") || "null");
+    S.perfiles = new Map([["", { nombre: S.user.name, avatar: lp?.avatar || defaultAvatar("local") }]]);
     Object.assign(S.negocio, JSON.parse(localStorage.getItem("inv-negocio") || "{}"));
     try {
       const st = new LocalStore();
@@ -107,10 +122,11 @@ async function boot() {
   }
   const { A, auth } = S.fb;
   A.onAuthStateChanged(auth, async (u) => {
+    if (S.authBusy) return; // la pantalla de registro/invitación sigue sola
     stopApp();
-    if (!u) return renderAuth();
-    S.user = { uid: u.uid, email: (u.email || "").toLowerCase(), name: u.displayName || (u.email || "").split("@")[0] };
-    enterNegocio();
+    if (!u) return S.pendingInvite ? renderJoin() : renderAuth();
+    setUser(u);
+    afterLogin();
   });
 }
 
@@ -129,66 +145,263 @@ function stopApp() {
   S.store = null;
   S.unsubNegocio?.();
   S.unsubNegocio = null;
+  S.unsubPerfiles?.();
+  S.unsubPerfiles = null;
 }
 
 // ───────────────────────── Cuenta (modo compartido) ─────────────────────────
+// Las personas invitadas entran con un usuario (sin correo). Por dentro, Firebase
+// necesita un correo, así que se arma uno interno: usuario@USER_DOMAIN.
+const USER_DOMAIN = "usuarios.inventario-app.com";
+const toLoginEmail = (s) => { s = String(s || "").trim().toLowerCase().replace(/^@/, ""); return s.includes("@") ? s : `${s}@${USER_DOMAIN}`; };
+const isUserEmail = (e) => String(e || "").endsWith("@" + USER_DOMAIN);
+const userLabel = (email) => (isUserEmail(email) ? "@" + email.split("@")[0] : email || "");
+const validUser = (u) => /^[a-z0-9][a-z0-9._-]{2,19}$/.test(u);
+
+// Códigos de invitación: 8 letras/números fáciles de leer, p. ej. K7P2-QX9M.
+const INV_ALPHA = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+function newInviteCode() {
+  let s = "";
+  for (const x of crypto.getRandomValues(new Uint32Array(8))) s += INV_ALPHA[x % INV_ALPHA.length];
+  return s;
+}
+const fmtInvite = (c) => (c ? c.slice(0, 4) + "-" + c.slice(4) : "");
+function parseInvite(text) {
+  const t = String(text || "");
+  const m = t.match(/unirse=([A-Za-z0-9-]+)/);
+  const c = (m ? m[1] : t).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return c.length === 8 ? c : null;
+}
+const inviteLink = (c) => `${location.origin}${location.pathname}?unirse=${fmtInvite(c)}`;
+
 const AUTH_ERR = {
-  "auth/invalid-credential": "Correo o contraseña incorrectos.",
-  "auth/wrong-password": "Correo o contraseña incorrectos.",
-  "auth/user-not-found": "No existe una cuenta con ese correo.",
-  "auth/email-already-in-use": "Ya existe una cuenta con ese correo. Ingresa.",
+  "auth/invalid-credential": "Usuario o contraseña incorrectos.",
+  "auth/wrong-password": "Usuario o contraseña incorrectos.",
+  "auth/user-not-found": "No existe ese usuario.",
+  "auth/email-already-in-use": "Ese usuario ya existe. Elige otro o ingresa.",
   "auth/weak-password": "La contraseña debe tener al menos 6 caracteres.",
-  "auth/invalid-email": "El correo no es válido.",
+  "auth/invalid-email": "El usuario o correo no es válido.",
   "auth/network-request-failed": "Sin conexión a internet.",
   "auth/too-many-requests": "Demasiados intentos. Espera un momento.",
 };
+const authMsg = (e) => AUTH_ERR[e?.code] || e?.message || "No se pudo continuar.";
+
+function setUser(u) {
+  const email = (u.email || "").toLowerCase();
+  S.user = { uid: u.uid, email, name: u.displayName || email.split("@")[0] };
+}
+
+const passField = (auto) => `
+  <label class="field"><span>Contraseña</span>
+    <div class="affix btn-in"><input name="pass" type="password" autocomplete="${auto}" placeholder="Mínimo 6 caracteres" required>
+    <button type="button" class="icon-btn sm" data-eye aria-label="Mostrar contraseña">${ic("eye")}</button></div>
+  </label>`;
+function bindEye(root) {
+  root.querySelectorAll("[data-eye]").forEach((b) => (b.onclick = () => {
+    const i = b.parentElement.querySelector("input");
+    i.type = i.type === "password" ? "text" : "password";
+    b.innerHTML = ic(i.type === "password" ? "eye" : "eyeOff");
+  }));
+}
 
 function renderAuth(mode = "login") {
+  const inv = S.pendingInvite;
   app().innerHTML = `
   <div class="screen auth">
     <div class="auth-brand"><div class="logo-badge">${ic("box")}</div><h1>Inventario</h1><p class="muted">Farmacia y tienda</p></div>
+    ${inv ? `<p class="notice info">${ic("users")} <span>Ingresa con tu cuenta para aceptar la invitación, o <button class="link" data-backjoin>crea un usuario nuevo</button>.</span></p>` : ""}
     <form class="card auth-card" novalidate>
       <div class="seg full" role="tablist">
         <button type="button" data-m="login" class="${mode === "login" ? "on" : ""}">Ingresar</button>
         <button type="button" data-m="signup" class="${mode === "signup" ? "on" : ""}">Crear cuenta</button>
       </div>
       ${mode === "signup" ? `<label class="field"><span>Tu nombre</span><input name="name" autocomplete="name" placeholder="Ej.: Ana" required></label>` : ""}
-      <label class="field"><span>Correo</span><input name="email" type="email" inputmode="email" autocomplete="email" placeholder="tucorreo@gmail.com" required></label>
-      <label class="field"><span>Contraseña</span><input name="pass" type="password" autocomplete="${mode === "login" ? "current-password" : "new-password"}" placeholder="Mínimo 6 caracteres" required></label>
+      <label class="field"><span>Usuario o correo</span><input name="email" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ana o ana@gmail.com" required></label>
+      ${passField(mode === "login" ? "current-password" : "new-password")}
+      ${mode === "signup" ? `<p class="hint">Si usas un correo, podrás recuperar la contraseña si la olvidas.</p>` : ""}
       <p class="form-err" hidden></p>
       <button class="btn primary block lg">${mode === "login" ? "Ingresar" : "Crear cuenta"}</button>
       ${mode === "login" ? `<button type="button" class="link center" data-forgot>Olvidé mi contraseña</button>` : ""}
     </form>
   </div>`;
   const f = $("form", app());
+  bindEye(f);
+  $("[data-backjoin]")?.addEventListener("click", () => renderJoin());
   f.querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => renderAuth(b.dataset.m)));
   const err = (m) => { const p = $(".form-err", f); p.textContent = m; p.hidden = !m; };
   $("[data-forgot]", f)?.addEventListener("click", async () => {
-    const email = f.email.value.trim();
-    if (!email) return err("Escribe tu correo primero.");
-    try { await S.fb.A.sendPasswordResetEmail(S.fb.auth, email); toast("Te enviamos un correo para cambiar la contraseña"); }
-    catch (e) { err(AUTH_ERR[e.code] || e.message); }
+    const v = f.email.value.trim();
+    if (!v) return err("Escribe tu usuario o correo primero.");
+    if (!v.includes("@")) return err("Los usuarios sin correo no pueden recuperar la contraseña. Pide al dueño un enlace de invitación nuevo y crea otro usuario.");
+    try { await S.fb.A.sendPasswordResetEmail(S.fb.auth, v); toast("Te enviamos un correo para cambiar la contraseña"); }
+    catch (e) { err(authMsg(e)); }
   });
   f.onsubmit = async (e) => {
     e.preventDefault();
     err("");
     const btn = $("button.primary", f);
+    const v = f.email.value.trim().toLowerCase();
+    if (!v.includes("@") && !validUser(v.replace(/^@/, ""))) return err("El usuario debe tener de 3 a 20 letras o números, sin espacios.");
     btn.disabled = true;
     const { A, auth } = S.fb;
     try {
-      if (mode === "login") await A.signInWithEmailAndPassword(auth, f.email.value.trim(), f.pass.value);
+      if (mode === "login") await A.signInWithEmailAndPassword(auth, toLoginEmail(v), f.pass.value);
       else {
         const name = f.name.value.trim();
-        if (!name) throw { code: "x", message: "Escribe tu nombre." };
-        const c = await A.createUserWithEmailAndPassword(auth, f.email.value.trim(), f.pass.value);
+        if (!name) throw { message: "Escribe tu nombre." };
+        S.authBusy = true;
+        const c = await A.createUserWithEmailAndPassword(auth, toLoginEmail(v), f.pass.value);
         await A.updateProfile(c.user, { displayName: name });
+        S.authBusy = false;
+        setUser(c.user);
         S.user.name = name;
+        afterLogin();
       }
     } catch (e2) {
-      err(AUTH_ERR[e2.code] || e2.message || "No se pudo continuar.");
+      S.authBusy = false;
+      err(authMsg(e2));
       btn.disabled = false;
     }
   };
+}
+
+async function loadInvite(code) {
+  const { F, db } = S.fb;
+  const snap = await F.getDoc(F.doc(db, "invitaciones", code));
+  return snap.exists() ? { code, ...snap.data() } : null;
+}
+
+/** Une la cuenta actual al negocio de la invitación y guarda su perfil. */
+async function joinWithInvite(inv, perfil) {
+  const { F, db } = S.fb;
+  const nref = F.doc(db, "negocios", inv.nid);
+  try {
+    await F.updateDoc(nref, { members: F.arrayUnion(S.user.email), joinToken: inv.code });
+  } catch (e) {
+    // Si ya era miembro, la regla no deja "agregarse" de nuevo, pero sí puede leer.
+    try { const s = await F.getDoc(nref); if (!s.exists()) throw e; } catch { throw e; }
+  }
+  await F.setDoc(F.doc(db, "usuarios", S.user.uid), { negocioId: inv.nid, email: S.user.email });
+  await F.setDoc(F.doc(db, "negocios", inv.nid, "perfiles", S.user.uid), { ...perfil, email: S.user.email, actualizado: Date.now() }, { merge: true });
+  localStorage.setItem("inv-nid:" + S.user.uid, inv.nid);
+  S.pendingInvite = null;
+  sessionStorage.removeItem("inv-invite");
+}
+
+/** Pantalla para quien abre un enlace de invitación sin haber ingresado. */
+async function renderJoin() {
+  splash("Abriendo invitación…");
+  let inv = null;
+  try { inv = await loadInvite(S.pendingInvite); } catch (e) { console.warn(e); }
+  if (!inv) {
+    S.pendingInvite = null;
+    sessionStorage.removeItem("inv-invite");
+    app().innerHTML = `<div class="screen center">
+      <div class="logo-badge danger">${ic("alert")}</div>
+      <h2>Invitación no válida</h2><p class="muted">El enlace venció o fue cambiado. Pide uno nuevo a quien te invitó.</p>
+      <button class="btn primary" data-goauth>Ir a ingresar</button></div>`;
+    $("[data-goauth]").onclick = () => renderAuth();
+    return;
+  }
+  const av = defaultAvatar(String(Math.random()));
+  app().innerHTML = `
+  <div class="screen auth join">
+    <div class="auth-brand"><div class="logo-badge">${ic("store")}</div><p class="muted">Te invitaron a</p><h1>${esc(inv.nombre || "un negocio")}</h1></div>
+    <form class="card auth-card" novalidate>
+      ${avatarPickerHtml(av, "")}
+      <label class="field"><span>Tu nombre</span><input name="name" autocomplete="name" placeholder="Ej.: Ana" required></label>
+      <label class="field"><span>Elige un usuario</span><div class="affix"><em>@</em><input name="user" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ana" required></div></label>
+      ${passField("new-password")}
+      <p class="form-err" hidden></p>
+      <button class="btn primary block lg">${ic("check")} Unirme</button>
+      <p class="hint center">Guarda tu usuario y contraseña: con ellos entras desde cualquier celular.</p>
+    </form>
+    <button class="link center" data-have>Ya tengo una cuenta</button>
+  </div>`;
+  const f = $("form", app());
+  bindEye(f);
+  const nameOf = () => f.name.value.trim();
+  bindAvatarPicker(f.querySelector(".av-picker"), av, nameOf);
+  f.name.addEventListener("input", () => {
+    f.querySelector("[data-avprev]").innerHTML = avatarHtml({ nombre: nameOf(), avatar: av }, "xl");
+    const ini = f.querySelector("[data-avini]"); if (ini) ini.textContent = initials(nameOf());
+    // Sugerir usuario a partir del nombre.
+    if (!f.user.dataset.touched) f.user.value = U.norm(nameOf()).replace(/[^a-z0-9]+/g, "").slice(0, 16);
+  });
+  f.user.addEventListener("input", () => { f.user.dataset.touched = 1; f.user.value = f.user.value.toLowerCase().replace(/\s+/g, ""); });
+  $("[data-have]").onclick = () => renderAuth("login");
+  const err = (m) => { const p = $(".form-err", f); p.textContent = m; p.hidden = !m; };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    err("");
+    const name = nameOf(), user = f.user.value.trim().toLowerCase();
+    if (!name) return err("Escribe tu nombre.");
+    if (!validUser(user)) return err("El usuario debe tener de 3 a 20 letras o números, sin espacios (puede llevar . _ -).");
+    if (f.pass.value.length < 6) return err("La contraseña debe tener al menos 6 caracteres.");
+    const btn = $("button.primary", f);
+    btn.disabled = true;
+    const { A, auth } = S.fb;
+    S.authBusy = true;
+    try {
+      const c = await A.createUserWithEmailAndPassword(auth, toLoginEmail(user), f.pass.value);
+      await A.updateProfile(c.user, { displayName: name });
+      setUser(c.user);
+      S.user.name = name;
+      try {
+        await joinWithInvite(inv, { nombre: name, usuario: user, avatar: { ...av } });
+      } catch (e3) {
+        S.authBusy = false;
+        console.error(e3);
+        return renderJoinLogged(inv, "La cuenta se creó, pero no se pudo entrar al negocio. Revisa tu conexión e inténtalo otra vez.");
+      }
+      S.authBusy = false;
+      enterNegocio();
+    } catch (e2) {
+      S.authBusy = false;
+      err(authMsg(e2));
+      btn.disabled = false;
+    }
+  };
+}
+
+/** Ya hay sesión y llegó una invitación: unirse con esta cuenta. */
+async function renderJoinLogged(invArg = null, msg = "") {
+  splash("Abriendo invitación…");
+  let inv = invArg;
+  if (!inv) { try { inv = await loadInvite(S.pendingInvite); } catch {} }
+  if (!inv) { S.pendingInvite = null; sessionStorage.removeItem("inv-invite"); toast("La invitación no es válida", { type: "error" }); return enterNegocio(); }
+  const current = localStorage.getItem("inv-nid:" + S.user.uid);
+  if (current === inv.nid) { S.pendingInvite = null; sessionStorage.removeItem("inv-invite"); return enterNegocio(); }
+  app().innerHTML = `
+  <div class="screen auth">
+    <div class="auth-brand"><div class="logo-badge">${ic("store")}</div><p class="muted">Te invitaron a</p><h1>${esc(inv.nombre || "un negocio")}</h1></div>
+    ${msg ? `<p class="notice warn">${esc(msg)}</p>` : ""}
+    <div class="card auth-card">
+      <p>Entrarás como <b>${esc(S.user.name)}</b> <span class="muted">${esc(userLabel(S.user.email))}</span>.</p>
+      ${current ? `<p class="muted small">Dejarás de ver tu negocio actual en este usuario.</p>` : ""}
+      <button class="btn primary block lg" data-yes>${ic("check")} Unirme</button>
+      <button class="btn ghost block" data-no>Ahora no</button>
+    </div>
+    <button class="link center" data-logout>${ic("logout")} Usar otra cuenta</button>
+  </div>`;
+  $("[data-no]").onclick = () => { S.pendingInvite = null; sessionStorage.removeItem("inv-invite"); enterNegocio(); };
+  $("[data-logout]").onclick = () => { localStorage.removeItem("inv-nid:" + S.user.uid); S.fb.A.signOut(S.fb.auth); };
+  $("[data-yes]").onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      await joinWithInvite(inv, { nombre: S.user.name, usuario: isUserEmail(S.user.email) ? S.user.email.split("@")[0] : "" });
+      enterNegocio();
+    } catch (e2) {
+      console.error(e2);
+      e.target.disabled = false;
+      toast(e2.code === "permission-denied" ? "La invitación ya no es válida" : "No se pudo unir: " + (e2.message || ""), { type: "error" });
+    }
+  };
+}
+
+function afterLogin() {
+  if (S.pendingInvite) return renderJoinLogged();
+  enterNegocio();
 }
 
 async function enterNegocio() {
@@ -211,9 +424,9 @@ async function enterNegocio() {
         (snap) => {
           if (!snap.exists()) { if (first) { first = false; reject(new Error("noexiste")); } return; }
           const d = snap.data();
-          S.negocio = { id: nid, nombre: d.nombre || "Mi negocio", diasAviso: d.diasAviso || 30, owner: d.owner, members: d.members || [] };
+          S.negocio = { id: nid, nombre: d.nombre || "Mi negocio", diasAviso: d.diasAviso || 30, owner: d.owner, members: d.members || [], invite: d.invite || "" };
           if (first) { first = false; resolve(); }
-          else if (S.store) { derive(); render(); refreshSheets(); }
+          else if (S.store) { derive(); render(true); refreshSheets(); }
         },
         (e) => {
           if (first) { first = false; reject(e); }
@@ -224,9 +437,26 @@ async function enterNegocio() {
   } catch (e) {
     localStorage.removeItem(key);
     stopApp();
-    return renderSetup(e.code === "permission-denied" ? "No tienes acceso a ese negocio. Pide al dueño que agregue tu correo." : "");
+    return renderSetup(e.code === "permission-denied" ? "No tienes acceso a ese negocio. Pide un enlace de invitación." : "");
   }
   localStorage.setItem(key, nid);
+  // Perfiles (nombre y avatar de cada persona).
+  let firstP = true;
+  S.unsubPerfiles = F.onSnapshot(F.collection(db, "negocios", nid, "perfiles"), (snap) => {
+    S.perfiles = new Map(snap.docs.map((d) => [d.id, d.data()]));
+    const me = S.perfiles.get(S.user.uid);
+    if (me?.nombre) S.user.name = me.nombre;
+    if (firstP) {
+      firstP = false;
+      if (!me && !snap.metadata.fromCache) {
+        F.setDoc(F.doc(db, "negocios", nid, "perfiles", S.user.uid), {
+          nombre: S.user.name, usuario: isUserEmail(S.user.email) ? S.user.email.split("@")[0] : "",
+          email: S.user.email, avatar: defaultAvatar(S.user.uid), actualizado: Date.now(),
+        }).catch(() => {});
+      }
+    }
+    if (S.store) { render(true); refreshSheets(); }
+  }, () => {});
   try {
     const st = new CloudStore(S.fb, nid);
     await st.init();
@@ -241,20 +471,20 @@ function renderSetup(msg = "") {
   const { F, db, A, auth } = S.fb;
   app().innerHTML = `
   <div class="screen auth">
-    <div class="auth-brand"><div class="logo-badge">${ic("store")}</div><h1>Hola, ${esc(S.user.name)}</h1><p class="muted">${esc(S.user.email)}</p></div>
+    <div class="auth-brand"><div class="logo-badge">${ic("store")}</div><h1>Hola, ${esc(S.user.name)}</h1><p class="muted">${esc(userLabel(S.user.email))}</p></div>
     ${msg ? `<p class="notice warn">${esc(msg)}</p>` : ""}
+    <form class="card auth-card" data-join>
+      <h3>¿Te invitaron?</h3>
+      <p class="muted small">Pega el enlace o el código que te mandaron.</p>
+      <label class="field"><span>Enlace o código</span><input name="code" autocomplete="off" autocapitalize="characters" placeholder="Ej.: K7P2-QX9M" required></label>
+      <p class="form-err" hidden></p>
+      <button class="btn primary block">Unirme</button>
+    </form>
     <form class="card auth-card" data-create>
       <h3>Crear mi negocio</h3>
-      <p class="muted small">Serás el dueño y podrás invitar a otras personas.</p>
+      <p class="muted small">Serás el dueño y podrás invitar a otras personas con un enlace.</p>
       <label class="field"><span>Nombre del negocio</span><input name="nombre" placeholder="Ej.: Farmacia y tienda Ana" required></label>
-      <button class="btn primary block">Crear</button>
-    </form>
-    <form class="card auth-card" data-join>
-      <h3>Unirme a un negocio</h3>
-      <p class="muted small">Pide al dueño que agregue tu correo <b>${esc(S.user.email)}</b> en <b>Más → Personas</b> y que te pase el código.</p>
-      <label class="field"><span>Código del negocio</span><input name="code" autocomplete="off" autocapitalize="off" placeholder="Pega el código aquí" required></label>
-      <p class="form-err" hidden></p>
-      <button class="btn ghost block">Unirme</button>
+      <button class="btn ghost block">Crear</button>
     </form>
     <button class="link center" data-logout>${ic("logout")} Cerrar sesión</button>
   </div>`;
@@ -278,21 +508,11 @@ function renderSetup(msg = "") {
   };
   $("[data-join]", root).onsubmit = async (e) => {
     e.preventDefault();
-    const code = e.target.code.value.trim();
     const p = $(".form-err", e.target);
-    if (!code) return;
-    try {
-      const snap = await F.getDoc(F.doc(db, "negocios", code));
-      if (!snap.exists()) throw { code: "nf" };
-      await F.setDoc(F.doc(db, "usuarios", S.user.uid), { negocioId: code, email: S.user.email });
-      localStorage.setItem("inv-nid:" + S.user.uid, code);
-      enterNegocio();
-    } catch (err) {
-      p.hidden = false;
-      p.textContent = err.code === "permission-denied"
-        ? "Tu correo aún no fue agregado a ese negocio."
-        : err.code === "nf" ? "No existe un negocio con ese código." : "No se pudo unir: " + (err.message || "");
-    }
+    const code = parseInvite(e.target.code.value);
+    if (!code) { p.hidden = false; p.textContent = "Ese código no es válido. Tiene 8 letras o números, por ejemplo K7P2-QX9M."; return; }
+    S.pendingInvite = code;
+    renderJoinLogged();
   };
 }
 
@@ -635,7 +855,7 @@ function viewInicio() {
   ${recent.length ? `
   <section class="card">
     <div class="card-head"><h3>Actividad reciente</h3></div>
-    <div class="act-list">${recent.map(actRow).join("")}</div>
+    <div class="act-list">${recent.map((a) => actRow(a)).join("")}</div>
     <button class="link-row" data-act="actividad">Ver todo el historial ${ic("chev")}</button>
   </section>` : ""}
   <div class="spacer"></div>`;
@@ -667,8 +887,9 @@ function topHtml(top) {
       <span class="top-v"><b>${money(x.total)}</b><small>${D.byId.has(x.id) ? esc(unitsText(D.byId.get(x.id), x.q)) : qty(x.q) + " u."}</small></span>
     </button>`).join("")}</div>`;
 }
-function actRow(a) {
-  return `<div class="act"><span class="act-dot k-${esc(a.tipo || "")}"></span><p><b>${esc(a.por || "Alguien")}</b> ${esc(a.texto)}<small>${U.ago(a.t)}</small></p></div>`;
+function actRow(a, when = U.ago) {
+  const pf = S.perfiles.get(a.uid || "") || null;
+  return `<div class="act">${avatarHtml(pf || { nombre: a.por || "?" }, "xs")}<p><b>${esc(pf?.nombre || a.por || "Alguien")}</b> ${esc(a.texto)}<small><span class="act-dot inline k-${esc(a.tipo || "")}"></span>${when(a.t)}</small></p></div>`;
 }
 
 function thumb(p, size = "") {
@@ -899,23 +1120,38 @@ function viewMas() {
   <section class="card flush">
     <button class="set" data-set="nombre">${ic("store")}<span><b>Nombre</b><small>${esc(S.negocio.nombre || "Sin nombre")}</small></span>${ic("chev")}</button>
     <button class="set" data-set="dias">${ic("clock")}<span><b>Aviso de vencimiento</b><small>${S.negocio.diasAviso} días antes</small></span>${ic("chev")}</button>
-    ${S.mode === "local" ? `<button class="set" data-set="yo">${ic("user")}<span><b>Tu nombre</b><small>${esc(S.user.name || "Sin nombre (aparece en el historial)")}</small></span>${ic("chev")}</button>` : ""}
+  </section>
+
+  <h4 class="sec-title">Tu perfil</h4>
+  <section class="card flush">
+    <button class="me-row" data-editme>${avatarHtml(myPerfil(), "lg")}<span><b>${esc(S.user.name || "Sin nombre")}</b><small>${S.mode === "cloud" ? esc(userLabel(S.user.email)) + (isOwner ? " · Dueño" : "") : "Toca para poner tu nombre y avatar"}</small></span><span class="link sm">Editar</span></button>
   </section>
 
   <h4 class="sec-title">Personas</h4>
+  ${S.mode === "cloud" ? `
+  <section class="card flush">${S.negocio.members.map((m) => {
+    const [puid, pf] = [...S.perfiles.entries()].find(([, x]) => x.email === m) || [null, null];
+    const me = m === S.user.email;
+    const own = puid && puid === S.negocio.owner;
+    return `<div class="member-row">${avatarHtml(pf || { nombre: userLabel(m).replace("@", "") }, "")}
+      <span class="grow"><b>${esc(pf?.nombre || userLabel(m))}${me ? ` <i class="tag-mini">Tú</i>` : ""}${own ? ` <i class="tag-mini own">Dueño</i>` : ""}</b><small>${esc(userLabel(m))}</small></span>
+      ${isOwner && !me ? `<button class="icon-btn sm" data-rm="${esc(m)}" data-rmuid="${esc(puid || "")}" aria-label="Quitar">${ic("x")}</button>` : ""}
+    </div>`;
+  }).join("")}</section>
+  ${isOwner ? `
+  <section class="card invite-card">
+    <div class="row gap"><span class="stat-ico teal">${ic("users")}</span><div class="grow"><b>Invitar a alguien</b><p class="muted small">Comparte el enlace por WhatsApp. La persona elige su usuario, contraseña y avatar, y entra directo.</p></div></div>
+    ${S.negocio.invite ? `
+      <div class="code-box"><small class="muted">Código</small><code>${esc(fmtInvite(S.negocio.invite))}</code><button class="icon-btn sm" data-copycode aria-label="Copiar código">${ic("copy")}</button></div>
+      <div class="row gap-s"><button class="btn primary grow" data-shareinv>${ic("share")} Compartir enlace</button><button class="btn ghost grow" data-copyinv>${ic("link")} Copiar enlace</button></div>
+      <button class="link sm block-link" data-newinv>Crear un enlace nuevo (el anterior deja de servir)</button>`
+    : `<button class="btn primary block" data-newinv>${ic("link")} Crear enlace de invitación</button>`}
+  </section>` : `<p class="muted small pad">Solo el dueño puede invitar personas nuevas.</p>`}
+  ` : `
   <section class="card">
-    ${S.mode === "cloud" ? `
-      <div class="row gap"><span class="avatar">${esc((S.user.name || "?")[0].toUpperCase())}</span><div class="grow"><b>${esc(S.user.name)}</b><p class="muted small">${esc(S.user.email)}${isOwner ? " · Dueño" : ""}</p></div></div>
-      <div class="members">${S.negocio.members.map((m) => `
-        <div class="member"><span>${ic("user")}</span><p>${esc(m)}</p>${isOwner && m !== S.user.email ? `<button class="icon-btn sm" data-rm="${esc(m)}" aria-label="Quitar">${ic("x")}</button>` : ""}</div>`).join("")}</div>
-      ${isOwner ? `<button class="btn ghost block" data-addmember>${ic("plus")} Agregar persona por correo</button>` : ""}
-      <div class="code-box"><small class="muted">Código del negocio</small><code>${esc(S.negocio.id)}</code><button class="icon-btn sm" data-copy aria-label="Copiar">${ic("copy")}</button></div>
-      <p class="muted small">Para invitar: agrega su correo arriba y pásale este código. Ella crea su cuenta en la app y elige “Unirme a un negocio”.</p>
-    ` : `
-      <div class="row gap"><span class="stat-ico amber">${ic("phone")}</span><div class="grow"><b>Modo local</b><p class="muted small">Los datos se guardan solo en este teléfono.</p></div></div>
-      <p class="muted small mt">Para que otras personas vean y editen el mismo inventario desde su celular, conecta Firebase (gratis). Los pasos están en el archivo <b>README.md</b>.</p>
-    `}
-  </section>
+    <div class="row gap"><span class="stat-ico amber">${ic("phone")}</span><div class="grow"><b>Modo local</b><p class="muted small">Los datos se guardan solo en este teléfono.</p></div></div>
+    <p class="muted small mt">Para que otras personas vean y editen el mismo inventario desde su celular, conecta Firebase (gratis). Los pasos están en el archivo <b>README.md</b>.</p>
+  </section>`}
 
   <h4 class="sec-title">Apariencia</h4>
   <section class="card">
@@ -954,27 +1190,41 @@ function bindMas() {
     } else if (k === "dias") {
       const v = await promptBox({ title: "Aviso de vencimiento", label: "Avisar cuántos días antes", value: String(S.negocio.diasAviso), inputmode: "numeric" });
       if (v !== null && num(v) > 0) saveNegocio({ diasAviso: Math.round(num(v)) });
-    } else if (k === "yo") {
-      const v = await promptBox({ title: "Tu nombre", label: "Nombre", value: S.user.name, placeholder: "Ej.: Ana" });
-      if (v !== null) { S.user.name = v; localStorage.setItem("inv-user", v); render(true); }
     }
   }));
-  main.querySelector("[data-addmember]")?.addEventListener("click", async () => {
-    const v = await promptBox({ title: "Agregar persona", label: "Correo de la persona", placeholder: "correo@gmail.com", ok: "Agregar", inputmode: "email" });
-    const email = (v || "").trim().toLowerCase();
-    if (!email) return;
-    if (!/^\S+@\S+\.\S+$/.test(email)) return toast("Ese correo no es válido", { type: "error" });
-    if (S.negocio.members.includes(email)) return toast("Ya está agregada");
-    saveNegocio({ members: [...S.negocio.members, email] });
-    toast("Persona agregada. Pásale el código del negocio.");
-  });
+  main.querySelector("[data-editme]")?.addEventListener("click", openProfile);
   main.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => {
-    const email = b.dataset.rm;
-    if (await confirmBox({ title: "Quitar persona", text: `${email} ya no podrá ver ni editar el inventario.`, ok: "Quitar", danger: true }))
-      saveNegocio({ members: S.negocio.members.filter((m) => m !== email) });
+    const email = b.dataset.rm, puid = b.dataset.rmuid;
+    const pf = puid ? S.perfiles.get(puid) : null;
+    if (!(await confirmBox({ title: "Quitar persona", text: `${pf?.nombre || userLabel(email)} ya no podrá ver ni editar el inventario.`, ok: "Quitar", danger: true }))) return;
+    saveNegocio({ members: S.negocio.members.filter((m) => m !== email) });
+    if (puid) S.fb.F.deleteDoc(S.fb.F.doc(S.fb.db, "negocios", S.negocio.id, "perfiles", puid)).catch(() => {});
   }));
-  main.querySelector("[data-copy]")?.addEventListener("click", () => {
-    navigator.clipboard?.writeText(S.negocio.id).then(() => toast("Código copiado"), () => toast(S.negocio.id));
+  const copy = (txt, ok) => (navigator.clipboard?.writeText(txt) || Promise.reject()).then(
+    () => toast(ok),
+    () => promptBox({ title: "Copia esto", label: "Mantén presionado el texto para copiarlo", value: txt, ok: "Listo" })
+  );
+  main.querySelector("[data-copycode]")?.addEventListener("click", () => copy(fmtInvite(S.negocio.invite), "Código copiado"));
+  main.querySelector("[data-copyinv]")?.addEventListener("click", () => copy(inviteLink(S.negocio.invite), "Enlace copiado"));
+  main.querySelector("[data-shareinv]")?.addEventListener("click", async () => {
+    const url = inviteLink(S.negocio.invite);
+    const text = `Te invito al inventario de "${S.negocio.nombre}". Abre el enlace, elige tu usuario y contraseña, y listo:`;
+    if (navigator.share) {
+      try { await navigator.share({ title: "Invitación", text, url }); return; }
+      catch (e) { if (e.name === "AbortError") return; }
+    }
+    copy(`${text} ${url}`, "Invitación copiada. Pégala en WhatsApp.");
+  });
+  main.querySelector("[data-newinv]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (S.negocio.invite && !(await confirmBox({ title: "Enlace nuevo", text: "El enlace y el código anteriores dejarán de funcionar. Las personas que ya entraron no se ven afectadas.", ok: "Crear enlace nuevo" }))) return;
+    btn.disabled = true;
+    try { await createInvite(); toast("Enlace de invitación listo"); }
+    catch (err) {
+      console.error(err);
+      btn.disabled = false;
+      toast(err.code === "permission-denied" ? "Falta actualizar las reglas de Firestore (ver instrucciones)" : "No se pudo crear el enlace: " + err.message, { type: "error", ms: 6000 });
+    }
   });
   main.querySelector("[data-logout]")?.addEventListener("click", async () => {
     if (!(await confirmBox({ title: "Cerrar sesión", text: "Tus datos quedan guardados en la nube.", ok: "Cerrar sesión" }))) return;
@@ -994,6 +1244,8 @@ function saveNegocio(changes) {
   } else {
     const { F, db } = S.fb;
     F.updateDoc(F.doc(db, "negocios", S.negocio.id), changes).catch((e) => toast("No se pudo guardar: " + e.message, { type: "error" }));
+    if (changes.nombre && S.negocio.invite && S.negocio.owner === S.user.uid)
+      F.updateDoc(F.doc(db, "invitaciones", S.negocio.invite), { nombre: changes.nombre }).catch(() => {});
   }
   derive(); render(true);
 }
@@ -2056,7 +2308,7 @@ function openActivity() {
       const k = U.isoDay(new Date(a.t));
       const h = k !== last ? `<div class="day-head"><span>${U.dayLabel(a.t)}</span></div>` : "";
       last = k;
-      return h + `<div class="act"><span class="act-dot k-${esc(a.tipo || "")}"></span><p><b>${esc(a.por || "Alguien")}</b> ${esc(a.texto)}<small>${U.fmtTime(a.t)}</small></p></div>`;
+      return h + actRow(a, U.fmtTime);
     }).join("");
   };
   openSheet({ title: "Historial de cambios", cls: "tall", body: `<div class="act-list">${body()}</div>`, refresh(el) { el.querySelector(".act-list").innerHTML = body(); } });
@@ -2237,3 +2489,62 @@ document.addEventListener("keydown", (e) => {
   else if (e.key.toLowerCase() === "v") { e.preventDefault(); openCart(); }
   else if (e.key.toLowerCase() === "n") { e.preventDefault(); openProductForm(); }
 });
+
+// ───────────────────────── Perfil e invitaciones ─────────────────────────
+function myPerfil() {
+  return S.perfiles.get(S.user.uid || "") || { nombre: S.user.name, avatar: defaultAvatar(S.user.uid || S.user.name) };
+}
+
+function openProfile() {
+  const cur = myPerfil();
+  const av = { ...(cur.avatar?.c ? cur.avatar : defaultAvatar(S.user.uid || S.user.name)) };
+  openSheet({
+    title: "Tu perfil",
+    cls: "form",
+    body: `<form novalidate autocomplete="off">
+      ${avatarPickerHtml(av, S.user.name)}
+      <label class="field"><span>Tu nombre</span><input name="name" value="${esc(S.user.name)}" placeholder="Ej.: Ana" autocomplete="name"></label>
+      ${S.mode === "cloud" ? `<p class="hint">Entras con <b>${esc(userLabel(S.user.email))}</b>.</p>` : `<p class="hint">Tu nombre aparece en el historial de cambios y en las ventas.</p>`}
+    </form>`,
+    footer: `<button class="btn primary block lg" data-save>${ic("check")} Guardar</button>`,
+    mount(el) {
+      const f = el.querySelector("form");
+      const repaint = bindAvatarPicker(el.querySelector(".av-picker"), av, () => f.name.value.trim());
+      f.name.oninput = repaint;
+      el.querySelector("[data-save]").onclick = async () => {
+        const nombre = f.name.value.trim();
+        if (!nombre) { f.name.focus(); return toast("Escribe tu nombre", { type: "error" }); }
+        S.user.name = nombre;
+        if (S.mode === "local") {
+          localStorage.setItem("inv-user", nombre);
+          localStorage.setItem("inv-perfil", JSON.stringify({ avatar: av }));
+          S.perfiles.set("", { nombre, avatar: { ...av } });
+        } else {
+          const { F, db, A, auth } = S.fb;
+          S.perfiles.set(S.user.uid, { ...(S.perfiles.get(S.user.uid) || {}), nombre, avatar: { ...av } });
+          F.setDoc(F.doc(db, "negocios", S.negocio.id, "perfiles", S.user.uid), {
+            nombre, avatar: { ...av }, email: S.user.email,
+            usuario: isUserEmail(S.user.email) ? S.user.email.split("@")[0] : "", actualizado: Date.now(),
+          }, { merge: true }).catch((e) => toast("No se pudo guardar: " + e.message, { type: "error" }));
+          if (auth.currentUser) A.updateProfile(auth.currentUser, { displayName: nombre }).catch(() => {});
+        }
+        closeSheet();
+        render(true);
+        toast("Perfil guardado");
+      };
+    },
+  });
+}
+
+async function createInvite() {
+  const { F, db } = S.fb;
+  const code = newInviteCode();
+  const b = F.writeBatch(db);
+  b.set(F.doc(db, "invitaciones", code), { nid: S.negocio.id, nombre: S.negocio.nombre, owner: S.user.uid, creado: Date.now() });
+  b.update(F.doc(db, "negocios", S.negocio.id), { invite: code });
+  if (S.negocio.invite) b.delete(F.doc(db, "invitaciones", S.negocio.invite));
+  await b.commit();
+  S.negocio.invite = code;
+  render(true);
+  return code;
+}
