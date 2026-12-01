@@ -8,6 +8,7 @@
 
 import { ic } from "./icons.js";
 import { pushLayer, popLayers } from "./layers.js";
+import { play, unlockAudio } from "./sounds.js";
 
 const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "code_93", "itf", "codabar", "qr_code", "data_matrix"];
 const SAME_CODE_MS = 1400; // el mismo código no se vuelve a contar antes de este tiempo
@@ -19,29 +20,11 @@ export const scanBarcode = () => run({ continuous: false });
 /** opts: { onCode(code) → {ok, msg, sub}, summary() → {count, total}, title } */
 export const scanContinuous = (opts) => run({ continuous: true, ...opts });
 
-// ── Sonidos cortos (sin archivos) ──
-let actx = null;
-function beep(ok = true) {
-  try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    if (actx.state === "suspended") actx.resume();
-    const tones = ok ? [[1760, 0, 0.07]] : [[330, 0, 0.12], [250, 0.14, 0.14]];
-    for (const [f, start, dur] of tones) {
-      const o = actx.createOscillator(), g = actx.createGain();
-      o.type = ok ? "sine" : "square";
-      o.frequency.value = f;
-      const t0 = actx.currentTime + start;
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(ok ? 0.25 : 0.12, t0 + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      o.connect(g).connect(actx.destination);
-      o.start(t0);
-      o.stop(t0 + dur + 0.02);
-    }
-  } catch {}
-}
+// ── Sonidos (ver sounds.js) ──
+const beep = (ok = true) => play(ok ? "scan" : "error");
 
 function run(opts) {
+  unlockAudio(); // se abre con un toque: así el sonido funciona también en iPhone
   return new Promise((resolve) => {
     const cont = !!opts.continuous;
     const el = document.createElement("div");
@@ -232,7 +215,7 @@ function run(opts) {
       track.applyConstraints({ advanced: [{ torch: on }] }).then(() => torchBtn.classList.toggle("on", on)).catch(() => {});
     };
     // Si la app pasa a segundo plano, se apaga la cámara y vuelve al regresar.
-    const onVis = () => { if (document.hidden) stopCam(); else if (!done) startCam(); };
+    function onVis() { if (document.hidden) stopCam(); else if (!done) startCam(); }
     document.addEventListener("visibilitychange", onVis);
     startCam();
   });

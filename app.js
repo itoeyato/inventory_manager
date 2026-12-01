@@ -9,9 +9,19 @@ import { pickExpiry, bindExpiryField, expiryFieldHtml, expiryLabel } from "./exp
 import { openSheet, closeSheet, refreshSheets, toast, confirmBox, promptBox, sheetCount } from "./ui.js";
 import { layerCount, popLayers } from "./layers.js";
 import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials } from "./avatar.js";
+import { play as playSound, unlockAudio, soundOn, setSound } from "./sounds.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.8.0";
+const VERSION = "1.9.0";
+// Colores de la app: [clave, nombre, muestra, barra del sistema (claro), barra del sistema (oscuro)]
+const ACCENTS = [
+  ["jade", "Jade", "#0e7c6b", "#0b5a51", "#0b1312"],
+  ["oceano", "Océano", "#1d64d8", "#123f8f", "#0b0f17"],
+  ["indigo", "Índigo", "#5145cd", "#2f2688", "#0e0d18"],
+  ["ciruela", "Ciruela", "#b0306a", "#701543", "#140b10"],
+  ["grafito", "Grafito", "#3a4757", "#1e2632", "#0d0f12"],
+];
+const curAccent = () => { const a = localStorage.getItem("inv-accent"); return ACCENTS.some(([k]) => k === a) ? a : "jade"; };
 /** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
 const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
 /** Busca un código en todos los productos y sus presentaciones → { p, pres } */
@@ -66,17 +76,27 @@ boot();
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
+    // Aviso de versión nueva: aparece al detectarla, y vuelve a aparecer cada vez
+    // que la app regresa a primer plano hasta que se toque "Actualizar".
+    const offerUpdate = (w) => {
+      if (!w || !navigator.serviceWorker.controller) return;
+      toast("Hay una versión nueva de la app", {
+        action: "Actualizar", ms: 30000,
+        onAction: () => w.postMessage("skipWaiting"),
+      });
+    };
     navigator.serviceWorker.register("./sw.js").then((reg) => {
+      if (reg.waiting) offerUpdate(reg.waiting);
       reg.addEventListener("updatefound", () => {
         const nw = reg.installing;
         nw?.addEventListener("statechange", () => {
-          if (nw.state === "installed" && navigator.serviceWorker.controller) {
-            toast("Hay una versión nueva de la app", {
-              action: "Actualizar", ms: 10000,
-              onAction: () => nw.postMessage("skipWaiting"),
-            });
-          }
+          if (nw.state === "installed") offerUpdate(nw);
         });
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) return;
+        if (reg.waiting) offerUpdate(reg.waiting);
+        else reg.update().catch(() => {});
       });
     }).catch(() => {});
     let reloaded = false;
@@ -584,7 +604,7 @@ function go(view) {
 function render(soft = false) {
   const main = document.getElementById("main");
   if (!main) return;
-  main.className = "main view-" + S.view;
+  main.className = "main view-" + S.view + (soft ? "" : " anim");
   const sn = document.querySelector("[data-sidename]");
   if (sn) sn.textContent = S.negocio.nombre || "";
   document.querySelectorAll(".tabbar [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === S.view));
@@ -622,8 +642,11 @@ function paintCartBadge() {
   const em = document.querySelector(".tab-fab em");
   if (!em) return;
   const n = cart.items.size;
+  const prev = +em.dataset.n || 0;
   em.hidden = !n;
   em.textContent = n;
+  em.dataset.n = n;
+  if (n > prev) { em.classList.remove("bump"); void em.offsetWidth; em.classList.add("bump"); }
 }
 
 // ───────────────────────── Datos calculados ─────────────────────────
@@ -1125,6 +1148,7 @@ function saleRow(v) {
 // ───────────────────────── Vista: Más ─────────────────────────
 function viewMas() {
   const theme = localStorage.getItem("inv-theme") || "auto";
+  const accent = curAccent();
   const isOwner = S.mode === "cloud" && S.negocio.owner === S.user.uid;
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && !navigator.standalone;
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
@@ -1175,8 +1199,13 @@ function viewMas() {
   </section>`}
 
   <h4 class="sec-title">Apariencia</h4>
-  <section class="card">
+  <section class="card look-card">
     ${segHtml("theme", [["auto", "Automático"], ["light", "Claro"], ["dark", "Oscuro"]], theme).replace('class="seg"', 'class="seg full"')}
+    <p class="look-label">Color</p>
+    <div class="accents" role="radiogroup" aria-label="Color de la app">${ACCENTS.map(([k, name, sw]) => `
+      <button class="accent-opt ${k === accent ? "on" : ""}" data-accent="${k}" style="--sw:${sw}" role="radio" aria-checked="${k === accent}" aria-label="${name}"><i></i><span>${name}</span></button>`).join("")}
+    </div>
+    <label class="switch look-sound"><input type="checkbox" data-sound ${soundOn() ? "checked" : ""}><span class="sw"></span><span><b>Sonidos</b><small>Al escanear y al registrar una venta</small></span></label>
   </section>
 
   <h4 class="sec-title">Datos</h4>
@@ -1203,6 +1232,11 @@ function bindMas() {
   main.querySelectorAll("[data-seg='theme'] [data-v]").forEach((b) => (b.onclick = () => {
     localStorage.setItem("inv-theme", b.dataset.v); applyTheme(); render(true);
   }));
+  main.querySelectorAll("[data-accent]").forEach((b) => (b.onclick = () => {
+    localStorage.setItem("inv-accent", b.dataset.accent); applyTheme(); render(true);
+  }));
+  const snd = main.querySelector("[data-sound]");
+  if (snd) snd.onchange = () => { setSound(snd.checked); if (snd.checked) { unlockAudio(); playSound("scan"); } };
   main.querySelectorAll("[data-set]").forEach((b) => (b.onclick = async () => {
     const k = b.dataset.set;
     if (k === "nombre") {
@@ -1274,8 +1308,11 @@ function saveNegocio(changes) {
 function applyTheme() {
   const t = localStorage.getItem("inv-theme") || "auto";
   const dark = t === "dark" || (t === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+  const accent = curAccent();
   document.documentElement.dataset.theme = dark ? "dark" : "light";
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0f1716" : "#0f766e");
+  document.documentElement.dataset.accent = accent;
+  const a = ACCENTS.find(([k]) => k === accent);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? a[4] : a[3]);
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", applyTheme);
 
@@ -2134,6 +2171,7 @@ function addToCart(pid, n = 1, presId = "") {
 const itemLabel = (p, pres) => (pres.factor > 1 || hasPres(p) ? `${p.nombre} · ${pres.nombre}` : p.nombre);
 
 function openCart() {
+  unlockAudio();
   openSheet({
     title: "Registrar venta",
     cls: "tall cart",
@@ -2449,8 +2487,9 @@ async function checkout(el) {
   cart.items.clear(); cart.paga = ""; cart.nota = ""; cart.fecha = null;
   paintCartBadge();
   navigator.vibrate?.([20, 40, 20]);
+  playSound("sale");
   closeSheet();
-  toast(`Venta registrada · ${money(t)}`, { action: "Ver", onAction: () => openSale(vid) });
+  toast(`Venta registrada · ${money(t)}`, { type: "ok", action: "Ver", onAction: () => openSale(vid) });
 }
 /** "2× Paracetamol (tira)" */
 function itemText(it) { return `${qty(it.cantidad)}× ${it.nombre}${it.presentacion && num(it.factor) > 1 ? ` (${it.presentacion})` : ""}`; }

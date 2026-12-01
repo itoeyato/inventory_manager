@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="es" data-theme="light">
+<html lang="es" data-theme="light" data-accent="jade">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>Inventario · Farmacia y tienda</title>
   <meta name="description" content="Inventario de farmacia y tienda: productos, lotes, vencimientos y ventas.">
-  <meta name="theme-color" content="#0f766e">
+  <meta name="theme-color" content="#0b5a51">
   <meta name="color-scheme" content="light dark">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -23,6 +23,8 @@
       var t = localStorage.getItem("inv-theme") || "auto";
       var d = t === "dark" || (t === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.dataset.theme = d ? "dark" : "light";
+      var a = localStorage.getItem("inv-accent");
+      document.documentElement.dataset.accent = /^(jade|oceano|indigo|ciruela|grafito)$/.test(a || "") ? a : "jade";
     })();
   </script>
 </head>
