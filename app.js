@@ -11,7 +11,7 @@ import { layerCount, popLayers } from "./layers.js";
 import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials } from "./avatar.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 /** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
 const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
 /** Busca un código en todos los productos y sus presentaciones → { p, pres } */
@@ -49,6 +49,7 @@ const S = {
   salesLimit: 60,
   q: "",
   filtro: "todos",
+  adv: {},
   orden: "nombre",
   limit: 50,
 };
@@ -566,6 +567,7 @@ document.addEventListener("click", (e) => {
   const a = t.dataset.act;
   if (a === "vender") openCart();
   else if (a === "nuevo") openProductForm();
+  else if (a === "agregar") openAddChooser();
   else if (a === "actividad") openActivity();
   else if (a === "cierre") openCierre();
   else if (a === "pedido") openPedido();
@@ -801,7 +803,7 @@ function viewInicio() {
     <div class="hero-date">${ic("calendar")} ${U.longDate()}</div>
     <div class="hero-actions">
       <button class="btn white lg" data-act="vender">${ic("cart")} Registrar venta</button>
-      <button class="btn glass" data-act="nuevo">${ic("plus")} Nuevo producto</button>
+      <button class="btn glass" data-act="agregar">${ic("plus")} Agregar productos o stock</button>
     </div>
   </section>
 
@@ -916,7 +918,7 @@ function viewProductos() {
     <div class="ph-row">
       <h1>Productos</h1>
       <button class="icon-btn" data-sync aria-label="Estado"></button>
-      <button class="icon-btn solid" data-act="nuevo" aria-label="Nuevo producto">${ic("plus")}</button>
+      <button class="icon-btn solid" data-act="agregar" aria-label="Agregar">${ic("plus")}</button>
     </div>
     <div class="search">
       ${ic("search")}
@@ -927,7 +929,7 @@ function viewProductos() {
     <div class="chips" role="tablist">${FILTROS.map(([v, l]) => `<button data-f="${v}" class="chip ${S.filtro === v ? "on" : ""}">${l}<span data-fc="${v}"></span></button>`).join("")}</div>
   </header>
   <div class="list-tools">
-    <span class="row gap-s"><span class="muted small" id="pcount"></span><button class="btn ghost sm" data-act="pedido" id="pedidoBtn" hidden>${ic("truck")} Hacer pedido</button></span>
+    <span class="row gap-s"><button class="btn ghost sm" data-advf>${ic("filter")} Filtros<b class="fcount" id="fcount" hidden></b></button><span class="muted small" id="pcount"></span><button class="btn ghost sm" data-act="pedido" id="pedidoBtn" hidden>${ic("truck")} Hacer pedido</button></span>
     <label class="sort">${ic("sort")}
       <select id="orden">
         ${[["nombre", "Nombre A–Z"], ["stock", "Menos stock"], ["vence", "Vence antes"], ["precio", "Mayor precio"], ["vendidos", "Más vendidos"], ["reciente", "Recién agregados"]]
@@ -935,6 +937,7 @@ function viewProductos() {
       </select>
     </label>
   </div>
+  <div class="advchips" id="advchips"></div>
   <div id="plist" class="plist"></div>
   <div class="spacer"></div>`;
 }
@@ -950,6 +953,7 @@ function filteredProducts() {
       case "vencidos": if (!i.vencido) return false; break;
       case "sinstock": if (!i.agotado) return false; break;
     }
+    if (!matchAdv(p, S.adv)) return false;
     return !q || U.matches(i.hay, q);
   });
   const I = (p) => D.info.get(p.id);
@@ -980,9 +984,12 @@ function paintProductList() {
   document.querySelectorAll("[data-fc]").forEach((s) => { const n = cnt[s.dataset.fc]; s.textContent = n ? n : ""; });
   $("#pcount").textContent = `${list.length} producto${list.length === 1 ? "" : "s"}`;
   $("#pedidoBtn").hidden = !(S.filtro === "reponer" && D.t.reponer);
+  const nf = advCount(S.adv);
+  $("#fcount").hidden = !nf; $("#fcount").textContent = nf;
+  $("#advchips").innerHTML = advChipsHtml(S.adv);
   if (!list.length) {
     box.innerHTML = D.prods.length
-      ? `<div class="empty-state">${ic("search")}<p>No hay productos que coincidan.</p>${S.q ? `<button class="btn ghost sm" data-newcode>${ic("plus")} Crear “${esc(S.q)}”</button>` : ""}</div>`
+      ? `<div class="empty-state">${ic("search")}<p>No hay productos que coincidan.</p>${advCount(S.adv) ? `<button class="btn ghost sm" data-advclear>Quitar filtros</button>` : ""}${S.q ? `<button class="btn ghost sm" data-newcode>${ic("plus")} Crear “${esc(S.q)}”</button>` : ""}</div>`
       : `<div class="empty-state">${ic("box")}<p>Todavía no hay productos.</p><button class="btn primary" data-act="nuevo">${ic("plus")} Agregar el primero</button></div>`;
     return;
   }
@@ -1004,13 +1011,12 @@ function pcard(p) {
   else if (i.porVencer) badges.push(`<span class="badge warn">${U.venceText(i.near)}</span>`);
   if (i.agotado) badges.push(`<span class="badge danger">Agotado</span>`);
   else if (i.bajo) badges.push(`<span class="badge warn">Stock bajo</span>`);
-  const sub = [[p.forma, p.presentacion].filter(Boolean).join(" "), p.principio || p.laboratorio || p.marca, p.categoria || p.tipo].filter(Boolean).join(" · ");
   const unit = baseUnit(p), many = hasPres(p) || unit !== "unidad";
   return `<button class="pcard" data-open="${p.id}">
     ${thumb(p)}
     <span class="pmain">
       <b class="pname">${esc(p.nombre)}</b>
-      ${sub ? `<small class="psub">${esc(sub)}</small>` : ""}
+      ${keyChips(p)}${p.ubicacion ? `<small class="ploc">${ic("pin")} ${esc(p.ubicacion)}</small>` : ""}
       ${badges.length ? `<span class="badges">${badges.join("")}</span>` : ""}
     </span>
     <span class="pside">
@@ -1047,7 +1053,13 @@ function bindProductos() {
     paintProductList();
   }));
   $("#orden").onchange = (e) => { S.orden = e.target.value; paintProductList(); };
+  $("[data-advf]").onclick = () => openFilters(S.adv, () => { S.limit = 50; paintProductList(); }, (adv) => D.prods.filter((p) => matchAdv(p, adv)).length);
+  $("#advchips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-advrm]");
+    if (b) { S.adv[b.dataset.advrm] = ""; paintProductList(); }
+  });
   $("#plist").addEventListener("click", (e) => {
+    if (e.target.closest("[data-advclear]")) { S.adv = {}; return paintProductList(); }
     if (e.target.closest("[data-newcode]")) {
       const v = S.q.trim();
       openProductForm(null, /^\d{6,}$/.test(v) ? { codigo: v } : { nombre: v });
@@ -1312,7 +1324,14 @@ function openProduct(id) {
         if (!t) return;
         e.stopPropagation();
         const a = t.dataset.pa;
-        if (a === "vender") { addToCart(id); openCart(); }
+        if (a === "vender") {
+          if (S.cartOpen) {
+            const p = D.byId.get(id), pres = getPres(p, "");
+            const why = canAdd(p, pres);
+            if (why) return toast(`${p.nombre}: ${why}`, { type: "error" });
+            addToCart(id); closeSheet(); refreshSheets(); toast(`+1 ${p.nombre} en la venta`);
+          } else { addToCart(id); openCart(); }
+        }
         else if (a === "lote") openLoteForm(id);
         else if (a === "editlote") openLoteForm(id, t.dataset.id);
         else if (a === "editar") openProductForm(id);
@@ -1589,6 +1608,7 @@ function openProductForm(id = null, preset = {}) {
         </button>
         <label class="field grow"><span>Nombre del producto</span><input name="nombre" value="${esc(p.nombre)}" placeholder="Ej.: Paracetamol 500 mg" autocapitalize="sentences" required></label>
       </div>
+      ${isNew ? `<div class="dupname" data-dupname hidden></div>` : ""}
 
       <div class="seg full" data-tipo>${["Farmacia", "Tienda"].map((t) => `<button type="button" data-v="${t}" class="${p.tipo === t ? "on" : ""}">${ic(t === "Farmacia" ? "pill" : "store")} ${t}</button>`).join("")}</div>
 
@@ -1754,6 +1774,25 @@ function openProductForm(id = null, preset = {}) {
         set("mas", m.join(" · ") || "Detalle, categoría, ubicación, proveedor, notas");
       }
       f.addEventListener("input", updateSecs);
+      // ¿Ya existe? Evita registrar el mismo producto dos veces.
+      if (isNew) {
+        const box = el.querySelector("[data-dupname]");
+        const check = U.debounce(() => {
+          const words = U.norm(f.nombre.value).split(/\s+/).filter((w) => w.length >= 3);
+          const sim = words.length ? D.prods.filter((x) => { const n = U.norm(x.nombre); return words.every((w) => n.includes(w)); }).slice(0, 4) : [];
+          box.hidden = !sim.length;
+          box.innerHTML = sim.length ? `<p>${ic("info")} <b>¿Ya lo tienes registrado?</b> Si llegó más, súmale stock en vez de crearlo otra vez.</p>
+            ${sim.map((x) => `<div class="dup-item">${thumb(x, "sm")}<span class="mini-txt"><b>${esc(x.nombre)}</b>${keyChips(x)}</span><button type="button" class="btn ghost sm" data-addto="${x.id}">${ic("plus")} Sumar stock</button></div>`).join("")}` : "";
+        }, 220);
+        f.nombre.addEventListener("input", check);
+        box.addEventListener("click", async (e) => {
+          const b = e.target.closest("[data-addto]");
+          if (!b) return;
+          await closeSheet();
+          openLoteForm(b.dataset.addto, null, { again: true });
+        });
+        if (f.nombre.value) check();
+      }
       f.addEventListener("change", updateSecs);
       // Sugerencias de lo que ya escribiste antes (solo aparecen si hay algo que sugerir).
       el.querySelectorAll("[data-suggest]").forEach((inp) => bindSuggest(inp, D[inp.dataset.suggest] || []));
@@ -1971,7 +2010,7 @@ function openProductForm(id = null, preset = {}) {
 }
 
 // ───────────────────────── Hoja: Lote ─────────────────────────
-function openLoteForm(pid, loteId = null) {
+function openLoteForm(pid, loteId = null, opts = {}) {
   const p = D.byId.get(pid);
   const l = loteId ? S.store.get("lotes", loteId) : null;
   const list = presList(p);
@@ -1989,7 +2028,7 @@ function openLoteForm(pid, loteId = null) {
             <input name="cantidad" inputmode="decimal" value="${l ? esc(U.fieldNum(l.cantidad)) : ""}" placeholder="0">
             <button type="button" data-st="1" aria-label="Más">${ic("plus")}</button>
           </div>
-          ${list.length > 1 ? `<select name="por" class="unit-sel">${presOptions(list, l ? "" : big.id)}</select>` : `<span class="unit-tag">${esc(plural(baseUnit(p), 2))}</span>`}
+          ${list.length > 1 ? `<select name="por" class="unit-sel">${presOptions(list, l ? "" : list.some((x) => x.id === opts.presId) ? opts.presId : big.id)}</select>` : `<span class="unit-tag">${esc(plural(baseUnit(p), 2))}</span>`}
         </div>
       </div>
       <p class="hint" data-conv></p>
@@ -2098,13 +2137,16 @@ function openCart() {
   openSheet({
     title: "Registrar venta",
     cls: "tall cart",
+    onClose: () => { S.cartOpen = false; },
     headExtra: `<button class="link sm" data-empty>Vaciar</button>`,
     body: `
       <div class="search in-sheet">
         ${ic("search")}
         <input data-cq type="search" placeholder="Buscar producto o escribir código" autocomplete="off" enterkeyhint="search">
+        <button class="icon-btn sm" data-cclear aria-label="Limpiar" hidden>${ic("x")}</button>
         <button class="icon-btn sm accent" data-cscan aria-label="Escanear">${ic("scan")}</button>
       </div>
+      <div class="cfilters" data-cfilters></div>
       <div class="results" data-results hidden></div>
       <div data-items></div>
       <div class="cart-extra" data-extra>
@@ -2125,27 +2167,57 @@ function openCart() {
       // Si alguien está escribiendo una cantidad o precio, no se repinta la lista (no se pierde el teclado).
       if (document.activeElement?.closest?.("[data-items]") && [...cart.items.values()].every((it) => D.byId.has(it.pid))) { paintAllRows(el); paintTotals(el); }
       else paintItems(el);
+      if (!el.querySelector("[data-results]").hidden) el._showResults?.();
     },
     mount(el) {
+      S.cartOpen = true;
       const q = el.querySelector("[data-cq]");
       const res = el.querySelector("[data-results]");
+      const cadv = {};
+      // Filtros rápidos por forma (jarabe, gotas, tableta…) y "Más filtros".
+      const paintCFilters = () => {
+        const formas = advOptions("forma").slice(0, 14);
+        const n = advCount(cadv);
+        el.querySelector("[data-cfilters]").innerHTML = formas.length || n
+          ? `<div class="chips in-sheet-chips">${formas.map(([v]) => `<button type="button" class="chip sm ${cadv.forma === v ? "on" : ""}" data-cf="${esc(v)}">${esc(v)}</button>`).join("")}<button type="button" class="chip sm ${n && !(n === 1 && cadv.forma) ? "on" : ""}" data-cmore>${ic("filter")} Filtros${n ? ` · ${n}` : ""}</button></div>`
+          : "";
+      };
+      const resRow = (p) => {
+        const i = D.info.get(p.id);
+        const ps = presList(p);
+        const avail = i.vendible > 0 ? `${breakdown(p, i.vendible)}` : i.stock > 0 ? "solo vencido" : "agotado";
+        const near = i.lotes.find((l) => l.vence && U.daysUntil(l.vence) >= 0);
+        return `<div class="res ${i.vendible > 0 ? "" : "off"}">
+          <div class="res-top">
+            <button class="res-main" data-add="${p.id}" data-pres="" ${i.vendible > 0 ? "" : "disabled"}>${thumb(p, "sm")}
+              <span class="mini-txt"><b>${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b>${keyChips(p)}
+                <small class="res-meta"><span class="${i.vendible > 0 ? (i.bajo ? "amber" : "") : "red"}">${ic("box")} ${esc(avail)}</span>${p.ubicacion ? `<span>${ic("pin")} ${esc(p.ubicacion)}</span>` : ""}${near && U.daysUntil(near.vence) <= S.negocio.diasAviso ? `<span class="amber">${ic("clock")} ${U.venceText(U.daysUntil(near.vence))}</span>` : ""}</small></span>
+              <b class="res-price">${money(ps[0].precio)}${ps.length > 1 ? `<small>/${esc(ps[0].nombre)}</small>` : ""}</b>
+            </button>
+            <button class="res-info" data-info="${p.id}" aria-label="Ver información">${ic("info")}</button>
+          </div>
+          ${ps.length > 1 && i.vendible > 0 ? `<div class="res-pres">${ps.map((x) => `<button class="chip sm" data-add="${p.id}" data-pres="${x.id}" ${x.factor > i.vendible ? "disabled" : ""}>${esc(x.nombre)} <b>${money(x.precio)}</b></button>`).join("")}</div>` : ""}
+        </div>`;
+      };
       const showResults = () => {
         const v = q.value.trim();
-        res.hidden = !v;
-        if (!v) return;
-        const hit = findByCode(v);
-        const list = D.prods.filter((p) => U.matches(D.info.get(p.id).hay, v) || hit?.p.id === p.id)
-          .sort((a, b) => (hit?.p.id === a.id ? -1 : hit?.p.id === b.id ? 1 : (a.nombre || "").localeCompare(b.nombre || "", "es"))).slice(0, 25);
-        res.innerHTML = list.length ? list.map((p) => {
-          const i = D.info.get(p.id);
-          const ps = presList(p);
-          const avail = i.vendible > 0 ? `${breakdown(p, i.vendible)} disp.` : i.stock > 0 ? "solo vencido" : "agotado";
-          return `<div class="res ${i.vendible > 0 ? "" : "off"}">
-            <button class="res-main" data-add="${p.id}" data-pres="" ${i.vendible > 0 ? "" : "disabled"}>${thumb(p, "sm")}<span class="mini-txt"><b>${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b><small>${esc(avail)}</small></span><b>${money(ps[0].precio)}</b></button>
-            ${ps.length > 1 && i.vendible > 0 ? `<div class="res-pres">${ps.map((x) => `<button class="chip sm" data-add="${p.id}" data-pres="${x.id}" ${x.factor > i.vendible ? "disabled" : ""}>${esc(x.nombre)} <b>${money(x.precio)}</b></button>`).join("")}</div>` : ""}
-          </div>`;
-        }).join("") : `<p class="muted small pad">Sin resultados para “${esc(v)}”.</p>`;
+        const browsing = advCount(cadv) > 0;
+        el.querySelector("[data-cclear]").hidden = !v && !browsing;
+        res.hidden = !v && !browsing;
+        if (res.hidden) return;
+        const hit = v ? findByCode(v) : null;
+        const list = D.prods.filter((p) => matchAdv(p, cadv) && (!v || U.matches(D.info.get(p.id).hay, v) || hit?.p.id === p.id))
+          .sort((a, b) => (hit?.p.id === a.id ? -1 : hit?.p.id === b.id ? 1 : (D.info.get(b.id).vendible > 0) - (D.info.get(a.id).vendible > 0) || (a.nombre || "").localeCompare(b.nombre || "", "es"))).slice(0, 40);
+        res.innerHTML = list.length ? list.map(resRow).join("") : `<p class="muted small pad">Sin resultados${v ? ` para “${esc(v)}”` : ""}${browsing ? " con este filtro" : ""}.</p>`;
       };
+      el.querySelector("[data-cfilters]").addEventListener("click", (e) => {
+        const f = e.target.closest("[data-cf]");
+        if (f) { cadv.forma = cadv.forma === f.dataset.cf ? "" : f.dataset.cf; paintCFilters(); showResults(); return; }
+        if (e.target.closest("[data-cmore]")) openFilters(cadv, () => { paintCFilters(); showResults(); }, (adv) => D.prods.filter((p) => matchAdv(p, adv)).length);
+      });
+      el.querySelector("[data-cclear]").onclick = () => { q.value = ""; for (const k in cadv) cadv[k] = ""; paintCFilters(); showResults(); q.focus(); };
+      paintCFilters();
+      el._showResults = showResults;
       q.addEventListener("input", U.debounce(showResults, 100));
       const tryAdd = (p, pres) => {
         const why = canAdd(p, pres);
@@ -2165,10 +2237,12 @@ function openCart() {
         if (first) first.click();
       });
       res.addEventListener("click", (e) => {
+        const inf = e.target.closest("[data-info]");
+        if (inf) return openQuickInfo(inf.dataset.info, { onAdd: (p, pres) => { const ok = tryAdd(p, pres); if (ok) { q.value = ""; showResults(); } return ok; } });
         const b = e.target.closest("[data-add]");
         if (!b || b.disabled) return;
         const p = D.byId.get(b.dataset.add);
-        if (tryAdd(p, getPres(p, b.dataset.pres))) { q.value = ""; res.hidden = true; }
+        if (tryAdd(p, getPres(p, b.dataset.pres))) { q.value = ""; showResults(); }
       });
       const quickScan = () => {
         q.value = ""; res.hidden = true;
@@ -2206,8 +2280,8 @@ function openCart() {
       const items = el.querySelector("[data-items]");
       items.addEventListener("click", (e) => {
         if (e.target.closest("[data-cscan2]")) return quickScan();
-        const fb = e.target.closest("[data-ficha]");
-        if (fb) return openFicha(fb.dataset.ficha);
+        const fb = e.target.closest("[data-qinfo]");
+        if (fb) return openQuickInfo(fb.dataset.qinfo);
         const b = e.target.closest("[data-step],[data-rmitem],[data-setpres]");
         if (!b) return;
         const k = b.closest("[data-item]").dataset.item;
@@ -2261,7 +2335,8 @@ function paintItems(el) {
       return `<div class="citem" data-item="${esc(k)}">
         ${thumb(p, "sm")}
         <div class="citem-main">
-          <div class="row"><b class="grow">${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b>${hasFicha(p) ? `<button class="ficha-btn" data-ficha="${p.id}">${ic("info")} Ficha</button>` : ""}<button class="icon-btn xs" data-rmitem aria-label="Quitar">${ic("x")}</button></div>
+          <div class="row"><b class="grow citem-name" data-qinfo="${p.id}">${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b><button class="ficha-btn" data-qinfo="${p.id}" aria-label="Información">${ic("info")}</button><button class="icon-btn xs" data-rmitem aria-label="Quitar">${ic("x")}</button></div>
+          ${keyChips(p)}
           ${ps.length > 1 ? `<div class="pres-chips">${ps.map((x) => `<button type="button" class="chip sm ${x.id === it.pres ? "on" : ""}" data-setpres="${x.id}">${esc(x.nombre)}${x.factor > 1 ? ` <i>×${qty(x.factor)}</i>` : ""}</button>`).join("")}</div>` : ""}
           <div class="citem-ctrl">
             <div class="stepper">
@@ -2868,6 +2943,196 @@ function openPedido() {
         if (!t.includes("•")) return toast("Elige al menos un producto", { type: "error" });
         shareText(t, "Pedido copiado. Pégalo en WhatsApp.");
       };
+    },
+  });
+}
+
+// ───────────────────────── Información clave y filtros ─────────────────────────
+/** Lo que distingue a un producto de otro parecido: forma, detalle, principio, laboratorio o marca. */
+function keyInfo(p) {
+  const out = [];
+  if (p.forma) out.push(p.forma);
+  if (p.presentacion) out.push(p.presentacion);
+  if (p.principio && U.norm(p.principio) !== U.norm(p.nombre)) out.push(p.principio);
+  if (p.laboratorio || p.marca) out.push(p.laboratorio || p.marca);
+  return out;
+}
+const keyChips = (p) => {
+  const k = keyInfo(p);
+  if (!k.length) return "";
+  const first = p.forma ? `<b>${esc(k[0])}</b>` : esc(k[0]);
+  return `<span class="kline">${[first, ...k.slice(1).map(esc)].join(" · ")}</span>`;
+};
+
+// Filtros avanzados: forma, categoría, laboratorio/marca, proveedor, ubicación.
+const ADV = [
+  ["forma", "Forma o envase", (p) => p.forma],
+  ["categoria", "Categoría", (p) => p.categoria],
+  ["lab", "Laboratorio o marca", (p) => p.laboratorio || p.marca],
+  ["proveedor", "Proveedor", (p) => p.proveedor],
+  ["ubicacion", "Ubicación", (p) => p.ubicacion],
+];
+const advCount = (adv) => ADV.filter(([k]) => adv[k]).length;
+const matchAdv = (p, adv) => ADV.every(([k, , get]) => !adv[k] || (get(p) || "") === adv[k]);
+function advOptions(key, base = D.prods) {
+  const get = ADV.find(([k]) => k === key)[2];
+  const m = new Map();
+  for (const p of base) { const v = (get(p) || "").trim(); if (v) m.set(v, (m.get(v) || 0) + 1); }
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "es"));
+}
+const advChipsHtml = (adv) => ADV.filter(([k]) => adv[k]).map(([k, l]) => `<button class="chip sm on" data-advrm="${k}" title="${esc(l)}">${esc(adv[k])} ${ic("x")}</button>`).join("");
+
+/** Hoja de filtros. adv se modifica en el lugar; onChange se llama al aplicar. */
+function openFilters(adv, onChange, countFn) {
+  const draft = { ...adv };
+  const body = () => {
+    const groups = ADV.map(([k, l]) => {
+      const opts = advOptions(k);
+      if (!opts.length) return "";
+      return `<div class="fgroup"><h4 class="sub">${l}</h4><div class="fchips">${opts.map(([v, n]) => `<button type="button" class="chip sm ${draft[k] === v ? "on" : ""}" data-fk="${k}" data-fv="${esc(v)}">${esc(v)} <i>${n}</i></button>`).join("")}</div></div>`;
+    }).join("");
+    return groups || `<div class="empty-state small">${ic("filter")}<p>Cuando tus productos tengan forma, categoría, laboratorio, proveedor o ubicación, podrás filtrarlos aquí.</p></div>`;
+  };
+  openSheet({
+    title: "Filtrar productos",
+    cls: "tall",
+    body: body(),
+    footer: `<div class="row gap"><button class="btn ghost" data-fclear>Limpiar</button><button class="btn primary grow" data-fapply></button></div>`,
+    mount(el) {
+      const paintBtn = () => { const n = countFn(draft); el.querySelector("[data-fapply]").textContent = `Ver ${n} producto${n === 1 ? "" : "s"}`; };
+      el.querySelector(".sheet-body").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-fk]");
+        if (!b) return;
+        draft[b.dataset.fk] = draft[b.dataset.fk] === b.dataset.fv ? "" : b.dataset.fv;
+        el.querySelectorAll(`[data-fk="${b.dataset.fk}"]`).forEach((x) => x.classList.toggle("on", draft[b.dataset.fk] === x.dataset.fv));
+        paintBtn();
+      });
+      el.querySelector("[data-fclear]").onclick = () => { for (const [k] of ADV) draft[k] = ""; el.querySelectorAll("[data-fk]").forEach((x) => x.classList.remove("on")); paintBtn(); };
+      el.querySelector("[data-fapply]").onclick = () => { Object.assign(adv, draft); onChange(); closeSheet(); };
+      paintBtn();
+    },
+  });
+}
+
+// ───────────────────────── Vista rápida (desde la venta o la búsqueda) ─────────────────────────
+function openQuickInfo(pid, opts = {}) {
+  const body = () => {
+    const p = D.byId.get(pid);
+    if (!p) return `<p class="muted">Este producto ya no existe.</p>`;
+    const i = D.info.get(pid), ps = presList(p);
+    const near = i.lotes.find((l) => l.vence && U.daysUntil(l.vence) >= 0);
+    return `
+    <div class="qi-top">
+      ${p.foto ? `<img class="qi-photo" src="${p.foto}" alt="">` : `<span class="qi-photo ph ${p.tipo === "Tienda" ? "t" : "f"}">${ic(p.tipo === "Tienda" ? "store" : "pill")}</span>`}
+      <div class="qi-head"><b>${esc(p.nombre)}</b>${keyChips(p)}${p.receta ? `<span class="tag rx-tag">Requiere receta</span>` : ""}</div>
+    </div>
+    <div class="qi-facts">
+      <div class="${i.agotado ? "red" : i.bajo ? "amber" : ""}">${ic("box")}<span><small>Disponible</small><b>${i.vendible > 0 ? esc(breakdown(p, i.vendible)) : i.stock > 0 ? "Solo vencido" : "Agotado"}</b></span></div>
+      <div>${ic("pin")}<span><small>Ubicación</small><b>${esc(p.ubicacion || "—")}</b></span></div>
+      <div class="${i.vencido ? "red" : i.porVencer ? "amber" : ""}">${ic("calendar")}<span><small>Próximo a vencer</small><b>${near ? expiryLabel(near.vence) : i.vencido ? "Hay vencidos" : "—"}</b></span></div>
+    </div>
+    <h4 class="sub">Precios</h4>
+    <div class="card flush">${ps.map((x) => {
+      const why = opts.onAdd ? canAdd(p, x) : "";
+      return `<div class="pres-line"><span class="pres-name"><b>${esc(x.nombre)}</b><small>${x.factor > 1 ? unitsText(p, x.factor) : "precio por " + esc(x.nombre)}</small></span><b class="pres-price">${money(x.precio)}</b>
+        ${opts.onAdd ? `<button class="btn ${why ? "ghost" : "primary"} sm" data-qadd="${x.id}" ${why ? "disabled" : ""}>${ic("plus")} Agregar</button>` : ""}</div>`;
+    }).join("")}</div>
+    ${p.tipo === "Farmacia" ? `<h4 class="sub">Para qué sirve y dosis</h4>${fichaHtml(p)}` : p.descripcion ? `<h4 class="sub">Uso o descripción</h4><div class="card info-row"><p>${esc(p.descripcion)}</p></div>` : ""}
+    ${p.notas ? `<h4 class="sub">Notas</h4><div class="card"><p class="pre">${esc(p.notas)}</p></div>` : ""}`;
+  };
+  openSheet({
+    title: "Información",
+    cls: "tall",
+    body: body(),
+    footer: `<button class="btn ghost block" data-qfull>${ic("edit")} Ver producto completo</button>`,
+    refresh(el) { el.querySelector(".sheet-body").innerHTML = body(); },
+    mount(el) {
+      el.querySelector(".sheet-body").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-qadd]");
+        if (!b || b.disabled) return;
+        const p = D.byId.get(pid);
+        if (opts.onAdd(p, getPres(p, b.dataset.qadd))) closeSheet();
+      });
+      el.querySelector("[data-qfull]").onclick = () => openProduct(pid);
+    },
+  });
+}
+
+// ───────────────────────── Agregar: producto nuevo o mercadería ─────────────────────────
+function openAddChooser() {
+  if (!D.prods.length) return openProductForm();
+  openSheet({
+    title: "¿Qué quieres agregar?",
+    cls: "dialog",
+    body: `<div class="photo-actions-list">
+      <button type="button" class="act-btn" data-ch="restock">${ic("truck")}<span><b>Llegó mercadería</b><small>Sumar stock a un producto que ya tienes</small></span></button>
+      <button type="button" class="act-btn" data-ch="new">${ic("plus")}<span><b>Producto nuevo</b><small>Registrar un producto por primera vez</small></span></button>
+      <button type="button" class="act-btn" data-ch="scan">${ic("scan")}<span><b>Escanear código</b><small>Si ya existe, sumas stock; si no, lo creas</small></span></button>
+    </div>`,
+    mount(el) {
+      el.querySelector(".photo-actions-list").addEventListener("click", async (e) => {
+        const b = e.target.closest("[data-ch]");
+        if (!b) return;
+        const ch = b.dataset.ch;
+        await closeSheet();
+        if (ch === "new") openProductForm();
+        else if (ch === "restock") openRestock();
+        else {
+          const code = await scanBarcode();
+          if (!code) return;
+          const hit = findByCode(code);
+          if (hit) openLoteForm(hit.p.id, null, { presId: hit.pres.id, again: true });
+          else openProductForm(null, { codigo: code });
+        }
+      });
+    },
+  });
+}
+
+/** Elegir un producto existente para sumarle stock. */
+function openRestock() {
+  let q = "";
+  const list = () => {
+    const v = q.trim();
+    const hit = v ? findByCode(v) : null;
+    const ps = D.prods.filter((p) => !v || U.matches(D.info.get(p.id).hay, v) || hit?.p.id === p.id)
+      .sort((a, b) => {
+        const ra = D.info.get(a.id).reponer, rb = D.info.get(b.id).reponer;
+        return (rb - ra) || (a.nombre || "").localeCompare(b.nombre || "", "es");
+      }).slice(0, 60);
+    if (!ps.length) return `<div class="empty-state small">${ic("search")}<p>No se encontró “${esc(v)}”.</p><button class="btn ghost sm" data-rnew>${ic("plus")} Crearlo como producto nuevo</button></div>`;
+    return `${!v && D.t.reponer ? `<p class="hint">Primero los que necesitan reponerse.</p>` : ""}<div class="card flush">${ps.map((p) => {
+      const i = D.info.get(p.id);
+      return `<button class="mini rs-row" data-rp="${p.id}">${thumb(p, "sm")}<span class="mini-txt"><b>${esc(p.nombre)}</b>${keyChips(p)}</span><span class="rs-stock ${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.stock)}<small>${esc(plural(baseUnit(p), i.stock))}</small></span></button>`;
+    }).join("")}</div>`;
+  };
+  openSheet({
+    title: "Llegó mercadería",
+    cls: "tall",
+    body: `<div class="search in-sheet">${ic("search")}<input data-rq type="search" placeholder="¿Qué producto llegó?" autocomplete="off"><button class="icon-btn sm accent" data-rscan aria-label="Escanear">${ic("scan")}</button></div><div data-rlist>${list()}</div>`,
+    refresh(el) { el.querySelector("[data-rlist]").innerHTML = list(); },
+    mount(el) {
+      const inp = el.querySelector("[data-rq]");
+      inp.addEventListener("input", U.debounce(() => { q = inp.value; el.querySelector("[data-rlist]").innerHTML = list(); }, 100));
+      inp.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const hit = findByCode(inp.value);
+        if (hit) openLoteForm(hit.p.id, null, { presId: hit.pres.id, again: true });
+      });
+      el.querySelector("[data-rscan]").onclick = async () => {
+        const code = await scanBarcode();
+        if (!code) return;
+        const hit = findByCode(code);
+        if (hit) openLoteForm(hit.p.id, null, { presId: hit.pres.id, again: true });
+        else if (await confirmBox({ title: "Código nuevo", text: `Ningún producto tiene el código ${code}. ¿Crearlo como producto nuevo?`, ok: "Crear producto" })) openProductForm(null, { codigo: code });
+      };
+      el.querySelector("[data-rlist]").addEventListener("click", (e) => {
+        if (e.target.closest("[data-rnew]")) return openProductForm(null, /^\d{6,}$/.test(q.trim()) ? { codigo: q.trim() } : { nombre: q.trim() });
+        const b = e.target.closest("[data-rp]");
+        if (b) openLoteForm(b.dataset.rp, null, { again: true });
+      });
+      setTimeout(() => inp.focus(), 280);
     },
   });
 }
