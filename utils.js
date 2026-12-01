@@ -45,11 +45,46 @@ export function parseDay(s) {
   const [y, m, d] = String(s).split("-").map(Number);
   return new Date(y, (m || 1) - 1, d || 1);
 }
+// daysUntil se llama miles de veces por pantalla: se recuerda el resultado por fecha
+// y se reinicia solo cuando cambia el día.
+let dayKey = "", dayBase = 0, dayCheck = 0;
+const daysCache = new Map();
+function syncDay() {
+  const now = Date.now();
+  if (now < dayCheck) return;
+  dayCheck = now + 30000;
+  const k = isoDay();
+  if (k !== dayKey) { dayKey = k; dayBase = parseDay(k).getTime(); daysCache.clear(); }
+}
 export function daysUntil(s) {
   if (!s) return null;
-  const a = parseDay(isoDay()), b = parseDay(s);
-  return Math.round((b - a) / 86400000);
+  syncDay();
+  let v = daysCache.get(s);
+  if (v === undefined) {
+    v = Math.round((parseDay(s).getTime() - dayBase) / 86400000);
+    if (daysCache.size > 5000) daysCache.clear();
+    daysCache.set(s, v);
+  }
+  return v;
 }
+/** Suma meses a una fecha "AAAA-MM-DD" (si el día no existe, usa el último del mes). */
+export function addMonths(s, n) {
+  const [y, m, d] = String(s).split("-").map(Number);
+  const t = new Date(y, m - 1 + n, 1);
+  const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
+  return isoDay(new Date(t.getFullYear(), t.getMonth(), Math.min(d || 1, last)));
+}
+/** "12 mar" (sin año). */
+export function dayMonth(s) { if (!s) return ""; const d = parseDay(s); return `${d.getDate()} ${MESES[d.getMonth()]}`; }
+/** "12 mar" o "12 mar 2027" si no es este año. */
+export function shortDay(s) {
+  if (!s) return "";
+  const d = parseDay(s);
+  return `${d.getDate()} ${MESES[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? " " + d.getFullYear() : ""}`;
+}
+// Comparar textos en español (sin importar mayúsculas/tildes, y "2" antes que "10").
+const collator = new Intl.Collator("es", { sensitivity: "base", numeric: true });
+export const cmpText = (a, b) => collator.compare(a || "", b || "");
 const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 const MESES_L = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];

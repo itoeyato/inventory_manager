@@ -24,6 +24,9 @@
       var d = t === "dark" || (t === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.dataset.theme = d ? "dark" : "light";
       var a = localStorage.getItem("inv-accent");
+      // Efectos de vidrio solo en equipos con potencia de sobra (en los demás la app va más fluida sin ellos).
+      var mem = navigator.deviceMemory, apple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
+      if (((mem && mem >= 6) || (!mem && apple)) && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("fx");
       document.documentElement.dataset.accent = /^(jade|oceano|indigo|ciruela|grafito)$/.test(a || "") ? a : "jade";
     })();
   </script>

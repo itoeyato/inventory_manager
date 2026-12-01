@@ -9,6 +9,19 @@ const MES_L = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "
 const lastDay = (y, m) => new Date(y, m + 1, 0).getDate();
 const pad = (n) => String(n).padStart(2, "0");
 
+// Meses que un producto vencido todavía se puede vender (lo fija la app según el negocio).
+let margen = 3;
+export const setExpiryMargin = (m) => { margen = m; };
+/** Explica qué pasa con una fecha: cuánto falta, o si ya venció, hasta cuándo se puede vender. */
+function estadoFecha(iso) {
+  const left = U.daysUntil(iso);
+  if (left >= 0) return { cls: "", text: U.venceText(left) };
+  const lim = margen ? U.addMonths(iso, margen) : iso;
+  const dl = U.daysUntil(lim);
+  if (dl >= 0) return { cls: "grace", text: dl === 0 ? "Vencido · hoy es el último día para venderlo" : `Vencido · se puede vender hasta el ${U.shortDay(lim)}` };
+  return { cls: "bad", text: margen ? "Vencido hace más de " + (margen === 1 ? "1 mes" : margen + " meses") + " · ya no se vende" : "Ya vencido · no se vende" };
+}
+
 /** Texto corto para mostrar una fecha guardada. */
 export function expiryLabel(iso) {
   if (!iso) return "Sin vencimiento";
@@ -51,9 +64,11 @@ export function pickExpiry(current = "") {
       mount(el) {
         const paint = () => {
           el.querySelector("[data-disp]").textContent = `${MES_L[m]} ${y}`;
-          const left = U.daysUntil(iso());
-          el.querySelector("[data-sub]").textContent = `Vence el ${pad(Math.min(d || lastDay(y, m), lastDay(y, m)))}/${pad(m + 1)}/${y} · ${left < 0 ? "ya vencido" : U.venceText(left).replace("Vence ", "").replace(/^en /, "faltan ")}`;
-          el.querySelector("[data-sub]").classList.toggle("red", left < 0);
+          const left = U.daysUntil(iso()), est = estadoFecha(iso());
+          const sub = el.querySelector("[data-sub]");
+          sub.textContent = `Vence el ${pad(Math.min(d || lastDay(y, m), lastDay(y, m)))}/${pad(m + 1)}/${y} · ${left < 0 ? est.text.replace(/^Vencido · /, "vencido · ") : U.venceText(left).replace("Vence ", "").replace(/^en /, "faltan ")}`;
+          sub.classList.toggle("red", est.cls === "bad");
+          sub.classList.toggle("coral", est.cls === "grace");
           el.querySelectorAll("[data-y]").forEach((b) => b.classList.toggle("on", +b.dataset.y === y));
           el.querySelectorAll("[data-m]").forEach((b) => b.classList.toggle("on", +b.dataset.m === m));
           const sel = el.querySelector("[data-day]");
@@ -109,9 +124,11 @@ export function bindExpiryField(btn, input, onChange) {
     const v = input.value;
     const left = v ? U.daysUntil(v) : null;
     btn.querySelector("[data-exptext]").textContent = expiryLabel(v);
-    btn.querySelector("[data-expsub]").textContent = v ? (left < 0 ? "Ya vencido" : U.venceText(left)) : "Toca para elegir";
+    const est = v ? estadoFecha(v) : null;
+    btn.querySelector("[data-expsub]").textContent = v ? est.text : "Toca para elegir";
     btn.classList.toggle("empty", !v);
-    btn.classList.toggle("bad", left !== null && left < 0);
+    btn.classList.toggle("bad", est?.cls === "bad");
+    btn.classList.toggle("grace", est?.cls === "grace");
   };
   btn.onclick = async () => {
     const r = await pickExpiry(input.value);

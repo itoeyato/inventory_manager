@@ -5,14 +5,14 @@ import { cloudEnabled, LocalStore, CloudStore, loadFirebase } from "./store.js";
 import { scanBarcode, scanContinuous } from "./scanner.js";
 import { generateCode, ean13Svg, toEan13, isOwnCode } from "./barcode.js";
 import { plural, baseUnit, presList, hasPres, getPres, unitsText, presQtyText, breakdown, presOptions } from "./units.js";
-import { pickExpiry, bindExpiryField, expiryFieldHtml, expiryLabel } from "./expiry.js";
+import { pickExpiry, bindExpiryField, expiryFieldHtml, expiryLabel, setExpiryMargin } from "./expiry.js";
 import { openSheet, closeSheet, refreshSheets, toast, confirmBox, promptBox, sheetCount } from "./ui.js";
 import { layerCount, popLayers } from "./layers.js";
 import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials } from "./avatar.js";
 import { play as playSound, unlockAudio, soundOn, setSound } from "./sounds.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "1.9.0";
+const VERSION = "2.0.0";
 // Colores de la app: [clave, nombre, muestra, barra del sistema (claro), barra del sistema (oscuro)]
 const ACCENTS = [
   ["jade", "Jade", "#0e7c6b", "#0b5a51", "#0b1312"],
@@ -25,16 +25,14 @@ const curAccent = () => { const a = localStorage.getItem("inv-accent"); return A
 /** Clave para comparar códigos: "0750…" y "750…" (UPC/EAN) son el mismo producto. */
 const codeKey = (c) => { const s = String(c || "").trim(); return /^\d+$/.test(s) ? s.replace(/^0+/, "") : s.toLowerCase(); };
 /** Busca un código en todos los productos y sus presentaciones → { p, pres } */
+// Índice de códigos (se arma en derive): buscar un código es instantáneo aunque haya miles de productos.
 function findByCode(c, exceptId = null) {
   const k = codeKey(c);
   if (!k) return null;
-  for (const p of D.prods) {
-    if (p.id === exceptId) continue;
-    for (const pres of presList(p)) if (pres.codigo && codeKey(pres.codigo) === k) return { p, pres };
-  }
+  for (const hit of D.codes.get(k) || []) if (hit.p.id !== exceptId) return hit;
   return null;
 }
-const usedCodes = () => { const s = new Set(); for (const p of D.prods) for (const x of presList(p)) if (x.codigo) s.add(x.codigo); return s; };
+const usedCodes = () => { const s = new Set(); for (const list of D.codes.values()) for (const x of list) s.add(x.pres.codigo); return s; };
 const METODOS = [
   { id: "Efectivo", icon: "cash" },
   { id: "QR", icon: "qr" },
@@ -47,7 +45,7 @@ const S = {
   mode: cloudEnabled ? "cloud" : "local",
   fb: null,
   user: { uid: "", email: "", name: "" },
-  negocio: { id: null, nombre: "Mi negocio", diasAviso: 30, owner: null, members: [] },
+  negocio: { id: null, nombre: "Mi negocio", diasAviso: 30, mesesMargen: 3, owner: null, members: [] },
   unsubNegocio: null,
   unsubPerfiles: null,
   perfiles: new Map(),
@@ -445,7 +443,7 @@ async function enterNegocio() {
         (snap) => {
           if (!snap.exists()) { if (first) { first = false; reject(new Error("noexiste")); } return; }
           const d = snap.data();
-          S.negocio = { id: nid, nombre: d.nombre || "Mi negocio", diasAviso: d.diasAviso || 30, owner: d.owner, members: d.members || [], invite: d.invite || "" };
+          S.negocio = { id: nid, nombre: d.nombre || "Mi negocio", diasAviso: d.diasAviso || 30, mesesMargen: d.mesesMargen ?? 3, owner: d.owner, members: d.members || [], invite: d.invite || "" };
           if (first) { first = false; resolve(); }
           else if (S.store) { derive(); render(true); refreshSheets(); }
         },
@@ -650,11 +648,64 @@ function paintCartBadge() {
 }
 
 // ───────────────────────── Datos calculados ─────────────────────────
-const fefo = (a, b) => (a.vence || "9999-99-99").localeCompare(b.vence || "9999-99-99") || (a.creado || 0) - (b.creado || 0);
+const fefo = (a, b) => { const x = a.vence || "9999-99-99", y = b.vence || "9999-99-99"; return x < y ? -1 : x > y ? 1 : (a.creado || 0) - (b.creado || 0); };
+
+// ── Vencimiento con margen de venta ──
+// Un lote vencido todavía se puede vender durante "mesesMargen" meses (por defecto 3).
+// Estados: "none" sin fecha · "ok" · "warn" por vencer · "grace" vencido pero vendible · "dead" ya no se vende.
+const margenMeses = () => { const m = S.negocio.mesesMargen; return m === undefined || m === null || m === "" ? 3 : Math.max(0, Math.round(+m) || 0); };
+const limCache = new Map();
+/** Último día en que se puede vender un lote que vence en `vence`. */
+function limiteVenta(vence) {
+  const k = vence + "|" + margenMeses();
+  let v = limCache.get(k);
+  if (!v) { v = margenMeses() ? U.addMonths(vence, margenMeses()) : vence; limCache.set(k, v); }
+  return v;
+}
+function loteEstado(vence) {
+  if (!vence) return { st: "none", d: null, dl: null, lim: "" };
+  const d = U.daysUntil(vence);
+  if (d >= 0) return { st: d <= (+S.negocio.diasAviso || 30) ? "warn" : "ok", d, dl: null, lim: "" };
+  const lim = limiteVenta(vence), dl = U.daysUntil(lim);
+  return { st: dl >= 0 ? "grace" : "dead", d, dl, lim };
+}
+const vendibleLote = (l) => loteEstado(l.vence).st !== "dead";
+/** Texto corto del estado de un lote. */
+function estadoTexto(e, corto = false) {
+  if (e.st === "grace") return e.dl === 0 ? "Vencido · hoy es el último día" : corto ? `Vencido · hasta ${U.shortDay(e.lim)}` : `Vencido · se vende hasta el ${U.shortDay(e.lim)}`;
+  if (e.st === "dead") return corto ? "Ya no se vende" : "Vencido · ya no se puede vender";
+  return U.venceText(e.d);
+}
+
+const margenTexto = () => { const m = margenMeses(); return m === 1 ? "1 mes" : `${m} meses`; };
+/** Si lo que hay en la venta sale de un lote vencido (en margen), devuelve un aviso corto. */
+function graceUse(i, units) {
+  if (!i?.enMargen || units <= 0) return "";
+  let left = units, q = 0, lim = "";
+  for (const l of i.lotes) {
+    const e = loteEstado(l.vence);
+    if (e.st === "dead") continue;
+    if (left <= 1e-9) break;
+    const take = Math.min(left, num(l.cantidad));
+    if (e.st === "grace") { q += take; lim = lim || e.lim; }
+    left -= take;
+  }
+  return q > 0 ? `${qty(q)} sale del lote vencido · se vende hasta el ${U.dayMonth(lim)}` : "";
+}
+/** Aviso de vencimiento para los resultados de búsqueda de la venta. */
+function expMetaHtml(i) {
+  const e = i.lotes.map((l) => loteEstado(l.vence)).find((x) => x.st !== "dead" && x.st !== "none");
+  if (!e) return "";
+  if (e.st === "grace") return `<span class="coral">${ic("clock")} Vencido · se vende hasta ${U.dayMonth(e.lim)}</span>`;
+  if (e.st === "warn") return `<span class="amber">${ic("clock")} ${U.venceText(e.d)}</span>`;
+  return "";
+}
+
+const hayCache = new WeakMap(); // texto de búsqueda por producto (solo se recalcula si cambia)
 
 function derive() {
+  setExpiryMargin(margenMeses());
   const st = S.store;
-  const dias = +S.negocio.diasAviso || 30;
   const lotesBy = new Map();
   for (const l of st.all("lotes")) {
     if (!lotesBy.has(l.productoId)) lotesBy.set(l.productoId, []);
@@ -662,7 +713,7 @@ function derive() {
   }
   const prods = st.all("productos");
   const info = new Map();
-  const t = { unidades: 0, valor: 0, costo: 0, porVencer: 0, vencidos: 0, reponer: 0, agotados: 0, bajos: 0 };
+  const t = { unidades: 0, valor: 0, costo: 0, porVencer: 0, vencidos: 0, enMargen: 0, noVendibles: 0, reponer: 0, agotados: 0, bajos: 0 };
   const alerts = [];
   const cats = new Set(), provs = new Set(), labs = new Set(), marcas = new Set(), principios = new Set(), ubics = new Set();
   for (const p of prods) {
@@ -673,49 +724,75 @@ function derive() {
     if (p.ubicacion) ubics.add(p.ubicacion);
     if (p.proveedor) provs.add(p.proveedor);
     const ls = (lotesBy.get(p.id) || []).filter((l) => num(l.cantidad) > 0).sort(fefo);
-    let stock = 0, vendible = 0, near = null, pv = 0, vc = 0;
+    let stock = 0, vendible = 0, near = null, nearOk = null, pv = 0, vg = 0, vd = 0, graceEnd = null, qDead = 0;
     for (const l of ls) {
       const q = num(l.cantidad);
-      const d = l.vence ? U.daysUntil(l.vence) : null;
+      const e = loteEstado(l.vence);
       stock += q;
-      if (d === null || d >= 0) vendible += q;
-      if (d !== null) {
-        if (near === null || d < near) near = d;
-        if (d < 0) vc++; else if (d <= dias) pv++;
-      }
+      if (e.st === "dead") { vd++; qDead += q; }
+      else vendible += q;
+      if (e.st === "grace") { vg++; if (graceEnd === null || e.dl < graceEnd) graceEnd = e.dl; }
+      else if (e.st === "warn") pv++;
+      if (e.d !== null && (near === null || e.d < near)) near = e.d;
+      if (e.d !== null && e.d >= 0 && (nearOk === null || e.d < nearOk)) nearOk = e.d;
     }
     const min = num(p.stockMin);
-    const agotado = stock <= 0;
-    const bajo = !agotado && min > 0 && stock <= min;
+    // Para reponer cuenta lo que se puede vender (lo vencido sin margen no sirve).
+    const agotado = vendible <= 0;
+    const bajo = !agotado && min > 0 && vendible <= min;
+    const lk = ls.map((l) => l.lote || "").join("|");
+    let h = hayCache.get(p);
+    if (!h || h.k !== lk) {
+      h = { k: lk, v: U.norm([p.nombre, p.principio, p.laboratorio, p.forma, p.marca, p.descripcion, p.presentacion, p.proveedor, p.categoria, p.tipo, p.ubicacion, p.notas, ...presList(p).flatMap((x) => [x.codigo, x.nombre]), ...ls.map((l) => l.lote)].join(" ")) };
+      hayCache.set(p, h);
+    }
     const i = {
-      stock, vendible, lotes: ls, near, agotado, bajo, reponer: agotado || bajo,
-      porVencer: pv > 0, vencido: vc > 0, pv, vc,
-      hay: U.norm([p.nombre, p.principio, p.laboratorio, p.forma, p.marca, p.descripcion, p.presentacion, p.proveedor, p.categoria, p.tipo, p.ubicacion, p.notas, ...presList(p).flatMap((x) => [x.codigo, x.nombre]), ...ls.map((l) => l.lote)].join(" ")),
+      stock, vendible, lotes: ls, near, nearOk, agotado, bajo, reponer: agotado || bajo,
+      porVencer: pv > 0, vencido: vg + vd > 0, enMargen: vg > 0, noVendible: vd > 0,
+      pv, vg, vd, vc: vg + vd, qDead, graceEnd,
+      hay: h.v,
     };
     info.set(p.id, i);
     t.unidades += stock;
-    t.valor += stock * num(p.precio);
-    t.costo += stock * num(p.costo);
+    t.valor += vendible * num(p.precio);
+    t.costo += vendible * num(p.costo);
     t.porVencer += pv;
-    t.vencidos += vc;
+    t.vencidos += vg + vd;
+    t.enMargen += vg;
+    t.noVendibles += vd;
     if (i.reponer) t.reponer++;
     if (agotado) t.agotados++;
     if (bajo) t.bajos++;
-    if (vc) alerts.push({ p, kind: "danger", text: `${vc} lote${vc > 1 ? "s" : ""} vencido${vc > 1 ? "s" : ""}`, w: 0 });
-    else if (pv) alerts.push({ p, kind: "warn", text: U.venceText(near), w: 1 + near / 1000 });
-    if (agotado) alerts.push({ p, kind: "danger", text: "Agotado", w: 2 });
-    else if (bajo) alerts.push({ p, kind: "warn", text: `Quedan ${breakdown(p, stock)}`, w: 3 });
+    if (vd) alerts.push({ p, kind: "dead", text: `${vd > 1 ? vd + " lotes ya" : "Ya"} no se ${vd > 1 ? "venden" : "vende"} · retirar`, w: 0 });
+    if (vg) alerts.push({ p, kind: "grace", text: graceEnd === 0 ? "Vencido · último día" : `Vencido · vender en ${graceEnd} d`, w: 0.5 + graceEnd / 1000 });
+    else if (pv) alerts.push({ p, kind: "warn", text: U.venceText(nearOk), w: 1 + nearOk / 1000 });
+    if (agotado) alerts.push({ p, kind: "danger", text: stock > 0 ? "Sin stock vendible" : "Agotado", w: 2 });
+    else if (bajo) alerts.push({ p, kind: "warn", text: `Quedan ${breakdown(p, vendible)}`, w: 3 });
   }
   alerts.sort((a, b) => a.w - b.w);
 
+  const codes = new Map();
+  for (const p of prods) for (const pres of presList(p)) {
+    if (!pres.codigo) continue;
+    const k = codeKey(pres.codigo);
+    if (!k) continue;
+    if (!codes.has(k)) codes.set(k, []);
+    codes.get(k).push({ p, pres });
+  }
   const ventas = st.all("ventas").sort((a, b) => b.t - a.t);
   const sold30 = new Map();
+  const lastSales = new Map(); // productoId → últimas 6 ventas (para la ficha)
   const since30 = Date.now() - 30 * 86400000;
   for (const v of ventas) {
-    if (v.anulada || v.t < since30) continue;
-    for (const it of v.items || []) sold30.set(it.productoId, (sold30.get(it.productoId) || 0) + itemUnits(it));
+    if (v.anulada) continue;
+    for (const it of v.items || []) {
+      if (v.t >= since30) sold30.set(it.productoId, (sold30.get(it.productoId) || 0) + itemUnits(it));
+      let a = lastSales.get(it.productoId);
+      if (!a) lastSales.set(it.productoId, (a = []));
+      if (a.length < 6 && a[a.length - 1] !== v) a.push(v);
+    }
   }
-  D = { prods, info, t, alerts, ventas, sold30, cats: [...cats].sort(), provs: [...provs].sort(), labs: [...labs].sort(), marcas: [...marcas].sort(), principios: [...principios].sort(), ubics: [...ubics].sort(), byId: new Map(prods.map((p) => [p.id, p])) };
+  D = { prods, info, t, alerts, ventas, sold30, lastSales, codes, cats: [...cats].sort(U.cmpText), provs: [...provs].sort(U.cmpText), labs: [...labs].sort(U.cmpText), marcas: [...marcas].sort(U.cmpText), principios: [...principios].sort(U.cmpText), ubics: [...ubics].sort(U.cmpText), byId: new Map(prods.map((p) => [p.id, p])) };
 }
 
 function periodRange(p) {
@@ -843,9 +920,9 @@ function viewInicio() {
       <span class="stat-ico teal">${ic("box")}</span>
       <span class="stat-txt"><small>Unidades</small><b>${qty(t.unidades)}</b><em>en ${D.prods.length} producto${D.prods.length === 1 ? "" : "s"}</em></span>
     </button>
-    <button class="stat" data-go="productos:vencer">
+    <button class="stat" data-go="productos:${t.noVendibles ? "retirar" : t.enMargen ? "vencidos" : "vencer"}">
       <span class="stat-ico amber">${ic("clock")}</span>
-      <span class="stat-txt"><small>Por vencer</small><b>${t.porVencer}</b><em>${t.vencidos ? `<i class="red">${t.vencidos} vencido${t.vencidos > 1 ? "s" : ""}</i>` : `lotes · ${S.negocio.diasAviso} días`}</em></span>
+      <span class="stat-txt"><small>Por vencer</small><b>${t.porVencer}</b><em>${t.noVendibles ? `<i class="red">${t.noVendibles} para retirar</i>` : t.enMargen ? `<i class="coral">${t.enMargen} vencido${t.enMargen > 1 ? "s" : ""} en margen</i>` : `lotes · ${S.negocio.diasAviso} días`}</em></span>
     </button>
     <button class="stat" data-go="productos:reponer">
       <span class="stat-ico red">${ic("alert")}</span>
@@ -933,7 +1010,7 @@ function thumb(p, size = "") {
 // ───────────────────────── Vista: Productos ─────────────────────────
 const FILTROS = [
   ["todos", "Todos"], ["Farmacia", "Farmacia"], ["Tienda", "Tienda"],
-  ["reponer", "Reponer"], ["vencer", "Por vencer"], ["vencidos", "Vencidos"], ["sinstock", "Agotados"],
+  ["reponer", "Reponer"], ["vencer", "Por vencer"], ["vencidos", "Vencidos"], ["retirar", "Retirar"], ["sinstock", "Agotados"],
 ];
 function viewProductos() {
   return `
@@ -974,13 +1051,14 @@ function filteredProducts() {
       case "reponer": if (!i.reponer) return false; break;
       case "vencer": if (!i.porVencer) return false; break;
       case "vencidos": if (!i.vencido) return false; break;
+      case "retirar": if (!i.noVendible) return false; break;
       case "sinstock": if (!i.agotado) return false; break;
     }
     if (!matchAdv(p, S.adv)) return false;
     return !q || U.matches(i.hay, q);
   });
   const I = (p) => D.info.get(p.id);
-  const byName = (a, b) => (a.nombre || "").localeCompare(b.nombre || "", "es", { sensitivity: "base" });
+  const byName = (a, b) => U.cmpText(a.nombre, b.nombre);
   const sorters = {
     nombre: byName,
     stock: (a, b) => I(a).stock - I(b).stock || byName(a, b),
@@ -1003,7 +1081,7 @@ function paintProductList() {
   const box = $("#plist");
   if (!box) return;
   const list = filteredProducts();
-  const cnt = { reponer: D.t.reponer, vencer: D.prods.filter((p) => D.info.get(p.id).porVencer).length, vencidos: D.prods.filter((p) => D.info.get(p.id).vencido).length, sinstock: D.t.agotados };
+  const cnt = { reponer: D.t.reponer, vencer: D.prods.filter((p) => D.info.get(p.id).porVencer).length, vencidos: D.prods.filter((p) => D.info.get(p.id).vencido).length, retirar: D.prods.filter((p) => D.info.get(p.id).noVendible).length, sinstock: D.t.agotados };
   document.querySelectorAll("[data-fc]").forEach((s) => { const n = cnt[s.dataset.fc]; s.textContent = n ? n : ""; });
   $("#pcount").textContent = `${list.length} producto${list.length === 1 ? "" : "s"}`;
   $("#pedidoBtn").hidden = !(S.filtro === "reponer" && D.t.reponer);
@@ -1030,9 +1108,10 @@ function paintProductList() {
 function pcard(p) {
   const i = D.info.get(p.id);
   const badges = [];
-  if (i.vencido) badges.push(`<span class="badge danger">${i.vc} vencido${i.vc > 1 ? "s" : ""}</span>`);
-  else if (i.porVencer) badges.push(`<span class="badge warn">${U.venceText(i.near)}</span>`);
-  if (i.agotado) badges.push(`<span class="badge danger">Agotado</span>`);
+  if (i.noVendible) badges.push(`<span class="badge dead">${ic("ban")}${i.vd > 1 ? i.vd + " lotes para retirar" : "Retirar vencido"}</span>`);
+  if (i.enMargen) badges.push(`<span class="badge grace">${ic("clock")}${i.graceEnd === 0 ? "Vencido · último día" : `Vencido · ${i.graceEnd} d para vender`}</span>`);
+  else if (i.porVencer) badges.push(`<span class="badge warn">${U.venceText(i.nearOk)}</span>`);
+  if (i.agotado) badges.push(`<span class="badge danger">${i.stock > 0 ? "Sin stock vendible" : "Agotado"}</span>`);
   else if (i.bajo) badges.push(`<span class="badge warn">Stock bajo</span>`);
   const unit = baseUnit(p), many = hasPres(p) || unit !== "unidad";
   return `<button class="pcard" data-open="${p.id}">
@@ -1044,7 +1123,7 @@ function pcard(p) {
     </span>
     <span class="pside">
       <b class="price">${num(p.precio) ? money(p.precio) : `<i class="muted">Sin precio</i>`}${many && num(p.precio) ? `<i class="per">/${esc(unit)}</i>` : ""}</b>
-      <small class="stock ${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.stock)} ${many ? esc(plural(unit, i.stock)) : "u."}</small>
+      <small class="stock ${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.vendible)} ${many ? esc(plural(unit, i.vendible)) : "u."}</small>
     </span>
   </button>`;
 }
@@ -1165,6 +1244,7 @@ function viewMas() {
   <section class="card flush">
     <button class="set" data-set="nombre">${ic("store")}<span><b>Nombre</b><small>${esc(S.negocio.nombre || "Sin nombre")}</small></span>${ic("chev")}</button>
     <button class="set" data-set="dias">${ic("clock")}<span><b>Aviso de vencimiento</b><small>${S.negocio.diasAviso} días antes</small></span>${ic("chev")}</button>
+    <button class="set" data-set="margen">${ic("calendar")}<span><b>Venta después de vencer</b><small>${margenMeses() ? `Se puede vender hasta ${margenTexto()} después` : "No se venden productos vencidos"}</small></span>${ic("chev")}</button>
   </section>
 
   <h4 class="sec-title">Tu perfil</h4>
@@ -1245,6 +1325,12 @@ function bindMas() {
     } else if (k === "dias") {
       const v = await promptBox({ title: "Aviso de vencimiento", label: "Avisar cuántos días antes", value: String(S.negocio.diasAviso), inputmode: "numeric" });
       if (v !== null && num(v) > 0) saveNegocio({ diasAviso: Math.round(num(v)) });
+    } else if (k === "margen") {
+      const opts = [[0, "No vender vencidos"], [1, "1 mes"], [2, "2 meses"], [3, "3 meses"], [4, "4 meses"], [6, "6 meses"]];
+      const cur = opts.find(([n]) => n === margenMeses())?.[1] || "";
+      const r = await pickOption({ title: "Venta después de vencer", options: opts.map((o) => o[1]), value: cur, other: false, none: false });
+      const hit = opts.find(([, l]) => l === r);
+      if (hit && hit[0] !== margenMeses()) { saveNegocio({ mesesMargen: hit[0] }); toast(hit[0] ? `Los vencidos se podrán vender ${hit[1]} más` : "Ya no se podrán vender productos vencidos"); }
     }
   }));
   main.querySelector("[data-editme]")?.addEventListener("click", openProfile);
@@ -1295,7 +1381,7 @@ function bindMas() {
 function saveNegocio(changes) {
   Object.assign(S.negocio, changes);
   if (S.mode === "local") {
-    localStorage.setItem("inv-negocio", JSON.stringify({ nombre: S.negocio.nombre, diasAviso: S.negocio.diasAviso }));
+    localStorage.setItem("inv-negocio", JSON.stringify({ nombre: S.negocio.nombre, diasAviso: S.negocio.diasAviso, mesesMargen: S.negocio.mesesMargen }));
   } else {
     const { F, db } = S.fb;
     F.updateDoc(F.doc(db, "negocios", S.negocio.id), changes).catch((e) => toast("No se pudo guardar: " + e.message, { type: "error" }));
@@ -1387,7 +1473,7 @@ function productBody(id) {
   const unit = baseUnit(p);
   const precio = num(p.precio), costo = num(p.costo);
   const margen = precio && costo ? ((precio - costo) / precio) * 100 : null;
-  const ventasP = D.ventas.filter((v) => !v.anulada && (v.items || []).some((it) => it.productoId === id)).slice(0, 6);
+  const ventasP = D.lastSales.get(id) || [];
   const minPres = ps.find((x) => x.id === p.stockMinPor) || ps[0];
   const rows = [
     [p.tipo === "Tienda" ? "box" : "pill", p.tipo === "Tienda" ? "Envase" : "Forma farmacéutica", p.forma],
@@ -1404,7 +1490,7 @@ function productBody(id) {
   return `
   <div class="pd-top">
     <button class="pd-photo ${p.foto ? "" : "ph " + (p.tipo === "Tienda" ? "t" : "f")}" ${p.foto ? 'data-pa="foto"' : ""} aria-label="Foto">
-      ${p.foto ? `<img src="${p.foto}" alt="">` : ic(p.tipo === "Tienda" ? "store" : "pill")}
+      ${p.foto ? `<img src="${p.foto}" alt="" decoding="async">` : ic(p.tipo === "Tienda" ? "store" : "pill")}
     </button>
     <div class="pd-head">
       <div class="chips-inline">${p.tipo ? `<span class="tag ${p.tipo === "Tienda" ? "t" : "f"}">${esc(p.tipo)}</span>` : ""}${p.forma ? `<span class="tag">${esc(p.forma)}</span>` : ""}${p.receta ? `<span class="tag rx-tag">Receta</span>` : ""}${p.categoria ? `<span class="tag">${esc(p.categoria)}</span>` : ""}</div>
@@ -1413,11 +1499,14 @@ function productBody(id) {
     </div>
   </div>
   <div class="kpi-row boxed">
-    <div><small>Stock</small><b class="${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.stock)}</b><small>${esc(plural(unit, i.stock))}</small></div>
+    <div><small>${i.qDead ? "Vendible" : "Stock"}</small><b class="${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.vendible)}</b><small>${i.qDead ? `<span class="red">+${qty(i.qDead)} para retirar</span>` : esc(plural(unit, i.stock))}</small></div>
     <div><small>Vendidos 30 d</small><b>${qty(D.sold30.get(id) || 0)}</b><small>${esc(plural(unit, D.sold30.get(id) || 0))}</small></div>
-    <div><small>Vence</small><b class="${i.vencido ? "red" : i.porVencer ? "amber" : ""}">${i.near === null ? "—" : i.near < 0 ? "Vencido" : i.near <= 99 ? i.near + " d" : U.fmtDay(i.lotes.find((l) => l.vence)?.vence).replace(/^\d+ /, "")}</b></div>
+    ${(() => { const e = i.lotes.map((l) => loteEstado(l.vence)).find((x) => x.st !== "dead" && x.st !== "none");
+      return `<div><small>${e?.st === "grace" ? "Vencido" : "Vence"}</small><b class="${e?.st === "grace" ? "coral" : e?.st === "warn" ? "amber" : i.noVendible && !e ? "red" : ""}">${!e ? (i.noVendible ? "Vencido" : "—") : e.st === "grace" ? (e.dl === 0 ? "Hoy" : e.dl + " d") : e.d <= 99 ? e.d + " d" : U.fmtDay(i.lotes.find((l) => l.vence && loteEstado(l.vence).st === e.st)?.vence).replace(/^\d+ /, "")}</b>${e?.st === "grace" ? `<small class="coral">${e.dl === 0 ? "último día para vender" : `para vender · ${U.dayMonth(e.lim)}`}</small>` : ""}</div>`; })()}
   </div>
-  ${ps.length > 1 && i.stock > 0 ? `<p class="stock-break">${ic("box")} ${esc(breakdown(p, i.stock))}</p>` : ""}
+  ${ps.length > 1 && i.vendible > 0 ? `<p class="stock-break">${ic("box")} ${esc(breakdown(p, i.vendible))}</p>` : ""}
+  ${i.noVendible ? `<div class="exp-note dead">${ic("ban")}<span><b>Hay ${qty(i.qDead)} ${esc(plural(unit, i.qDead))} vencid${i.qDead === 1 ? "a" : "as"}${margenMeses() ? ` hace más de ${margenTexto()}` : ""}</b><small>Ya no se pueden vender. Retíralas del estante y elimina o corrige el lote.</small></span></div>`
+    : i.enMargen ? `<div class="exp-note grace">${ic("clock")}<span><b>${i.graceEnd === 0 ? "Hoy es el último día para vender el lote vencido" : `Lote vencido: se puede vender ${i.graceEnd === 1 ? "hasta mañana" : `${i.graceEnd} días más`}`}</b><small>Al vender se usa primero este lote. Después del margen de ${margenTexto()} ya no se podrá vender.</small></span></div>` : ""}
   <div class="pd-actions">
     <button class="btn primary" data-pa="vender" ${i.vendible > 0 ? "" : "disabled"}>${ic("cart")} Vender</button>
     <button class="btn ghost" data-pa="lote">${ic("plus")} Stock</button>
@@ -1435,17 +1524,17 @@ function productBody(id) {
 
   <h4 class="sub">Lotes y vencimientos</h4>
   ${i.lotes.length ? `<div class="card flush">${i.lotes.map((l) => {
-    const d = l.vence ? U.daysUntil(l.vence) : null;
-    const cls = d === null ? "" : d < 0 ? "danger" : d <= S.negocio.diasAviso ? "warn" : "ok";
-    return `<div class="lote">
+    const e = loteEstado(l.vence), d = e.d;
+    const cls = { none: "", ok: "ok", warn: "warn", grace: "grace", dead: "danger" }[e.st];
+    return `<div class="lote ${e.st === "dead" ? "is-dead" : ""}">
       <button class="lote-btn" data-pa="editlote" data-id="${l.id}">
         <span class="lote-q"><b>${qty(l.cantidad)}</b><small>${esc(plural(unit, l.cantidad).slice(0, 9))}</small></span>
         <span class="lote-main"><b>${l.vence ? expiryLabel(l.vence) : "Sin vencimiento"}</b><small>${[ps.length > 1 ? breakdown(p, num(l.cantidad)) : "", l.lote ? "Lote " + esc(l.lote) : "", esc(l.nota || "")].filter(Boolean).join(" · ") || "Toca para editar"}</small></span>
       </button>
-      <button class="lote-date ${cls}" data-pa="vence" data-id="${l.id}" aria-label="Cambiar vencimiento">${ic("calendar")}<span>${d === null ? "Poner fecha" : U.venceText(d).replace("Vence ", "")}</span></button>
+      <button class="lote-date ${cls}" data-pa="vence" data-id="${l.id}" aria-label="Cambiar vencimiento">${ic(e.st === "dead" ? "ban" : e.st === "grace" ? "clock" : "calendar")}<span>${d === null ? "Poner fecha" : e.st === "grace" ? `Vencido<small>hasta ${U.dayMonth(e.lim)}</small>` : e.st === "dead" ? "Ya no<small>se vende</small>" : U.venceText(d).replace("Vence ", "")}</span></button>
     </div>`;
   }).join("")}</div>`
-  : `<div class="empty-inline">${ic("box")} Sin stock. Toca <b>Stock</b> para agregar.</div>`}
+  : `<div class="empty-inline">${ic("box")}<span>Sin stock. Toca <b>Stock</b> para agregar.</span></div>`}
 
   ${p.tipo === "Farmacia" ? `<h4 class="sub">Ficha del medicamento</h4>${fichaHtml(p)}` : ""}
 
@@ -1527,7 +1616,7 @@ function pickPhoto(hasPhoto) {
 }
 
 /** Hoja para elegir una opción de una lista (con "Otra…" opcional). Devuelve el texto, "" para ninguna o null si se cancela. */
-function pickOption({ title, options, value = "", other = true }) {
+function pickOption({ title, options, value = "", other = true, none = true }) {
   return new Promise((resolve) => {
     let result = null;
     const known = options.includes(value);
@@ -1536,7 +1625,7 @@ function pickOption({ title, options, value = "", other = true }) {
       cls: "dialog pick",
       body: `<div class="pick-grid">${options.map((o) => `<button type="button" class="pick-opt ${o === value ? "on" : ""}" data-o="${esc(o)}">${esc(o)}</button>`).join("")}</div>
         ${other ? `<label class="field mt"><span>¿No está? Escríbelo</span><div class="affix btn-in"><input data-other value="${known ? "" : esc(value)}" placeholder="Ej.: Jalea"><button type="button" class="btn primary sm" data-useother>Usar</button></div></label>` : ""}`,
-      footer: `<button class="btn ghost block" data-none>Sin especificar</button>`,
+      footer: none ? `<button class="btn ghost block" data-none>Sin especificar</button>` : undefined,
       mount(el) {
         el.querySelector(".pick-grid").addEventListener("click", (e) => {
           const b = e.target.closest("[data-o]");
@@ -1545,7 +1634,8 @@ function pickOption({ title, options, value = "", other = true }) {
         const use = () => { const v = el.querySelector("[data-other]").value.trim(); if (v) { result = v; closeSheet(); } };
         el.querySelector("[data-useother]")?.addEventListener("click", use);
         el.querySelector("[data-other]")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); use(); } });
-        el.querySelector("[data-none]").onclick = () => { result = ""; closeSheet(); };
+        const nb = el.querySelector("[data-none]");
+        if (nb) nb.onclick = () => { result = ""; closeSheet(); };
       },
       onClose: () => resolve(result),
     });
@@ -1589,7 +1679,7 @@ const hasFicha = (p) => p && p.tipo === "Farmacia" && !!(p.descripcion || FICHA.
 
 function fichaHtml(p) {
   const items = [["descripcion", "Para qué sirve", "", "check"], ...FICHA].filter(([k]) => p[k]);
-  if (!items.length) return `<div class="empty-inline">${ic("info")} Aún no hay ficha. Toca <b>Editar</b> para agregarla.</div>`;
+  if (!items.length) return `<div class="empty-inline">${ic("info")}<span>Aún no hay ficha. Toca <b>Editar</b> para agregarla.</span></div>`;
   return `<div class="card flush ficha">${items.map(([k, l, , icn]) => `
     <div class="info-row ${k === "contraindicaciones" || k === "advertencias" ? "warn-row" : ""}">${ic(icn)}<span><small>${l}</small><p>${esc(p[k])}</p></span></div>`).join("")}</div>
     <p class="hint mt">Información cargada por la farmacia. Ante dudas, consulta el prospecto o a un profesional de salud.</p>`;
@@ -1640,7 +1730,7 @@ function openProductForm(id = null, preset = {}) {
     <form class="pform" novalidate autocomplete="off">
       <div class="photo-name">
         <button type="button" class="photo-box ${foto ? "has" : ""}" data-photo aria-label="Foto del producto">
-          <span class="photo-img">${foto ? `<img src="${foto}" alt="">` : `${ic("camera")}<small>Foto</small>`}</span>
+          <span class="photo-img">${foto ? `<img src="${foto}" alt="" decoding="async">` : `${ic("camera")}<small>Foto</small>`}</span>
           <span class="photo-edit" ${foto ? "" : "hidden"}>${ic("edit")}</span>
         </button>
         <label class="field grow"><span>Nombre del producto</span><input name="nombre" value="${esc(p.nombre)}" placeholder="Ej.: Paracetamol 500 mg" autocapitalize="sentences" required></label>
@@ -2153,7 +2243,7 @@ function cartBase(pid, exceptKey = null) {
 /** ¿Se puede sumar `n` de esa presentación? Devuelve "" o el motivo. */
 function canAdd(p, pres, n = 1) {
   const i = D.info.get(p.id);
-  if (i.vendible <= 0) return i.stock > 0 ? "Solo queda stock vencido" : "Sin stock";
+  if (i.vendible <= 0) return i.stock > 0 ? `Solo queda stock vencido${margenMeses() ? ` hace más de ${margenTexto()}` : ""} (ya no se vende)` : "Sin stock";
   const need = cartBase(p.id) + n * pres.factor;
   if (need > i.vendible + 1e-9) return `Solo hay ${breakdown(p, i.vendible)}${cartBase(p.id) ? " (contando lo que ya está en la venta)" : ""}`;
   return "";
@@ -2223,13 +2313,13 @@ function openCart() {
       const resRow = (p) => {
         const i = D.info.get(p.id);
         const ps = presList(p);
-        const avail = i.vendible > 0 ? `${breakdown(p, i.vendible)}` : i.stock > 0 ? "solo vencido" : "agotado";
+        const avail = i.vendible > 0 ? `${breakdown(p, i.vendible)}` : i.stock > 0 ? "vencido, ya no se vende" : "agotado";
         const near = i.lotes.find((l) => l.vence && U.daysUntil(l.vence) >= 0);
         return `<div class="res ${i.vendible > 0 ? "" : "off"}">
           <div class="res-top">
             <button class="res-main" data-add="${p.id}" data-pres="" ${i.vendible > 0 ? "" : "disabled"}>${thumb(p, "sm")}
               <span class="mini-txt"><b>${esc(p.nombre)}${p.receta ? ` <i class="rx">Receta</i>` : ""}</b>${keyChips(p)}
-                <small class="res-meta"><span class="${i.vendible > 0 ? (i.bajo ? "amber" : "") : "red"}">${ic("box")} ${esc(avail)}</span>${p.ubicacion ? `<span>${ic("pin")} ${esc(p.ubicacion)}</span>` : ""}${near && U.daysUntil(near.vence) <= S.negocio.diasAviso ? `<span class="amber">${ic("clock")} ${U.venceText(U.daysUntil(near.vence))}</span>` : ""}</small></span>
+                <small class="res-meta"><span class="${i.vendible > 0 ? (i.bajo ? "amber" : "") : "red"}">${ic("box")} ${esc(avail)}</span>${p.ubicacion ? `<span>${ic("pin")} ${esc(p.ubicacion)}</span>` : ""}${expMetaHtml(i)}</small></span>
               <b class="res-price">${money(ps[0].precio)}${ps.length > 1 ? `<small>/${esc(ps[0].nombre)}</small>` : ""}</b>
             </button>
             <button class="res-info" data-info="${p.id}" aria-label="Ver información">${ic("info")}</button>
@@ -2245,7 +2335,7 @@ function openCart() {
         if (res.hidden) return;
         const hit = v ? findByCode(v) : null;
         const list = D.prods.filter((p) => matchAdv(p, cadv) && (!v || U.matches(D.info.get(p.id).hay, v) || hit?.p.id === p.id))
-          .sort((a, b) => (hit?.p.id === a.id ? -1 : hit?.p.id === b.id ? 1 : (D.info.get(b.id).vendible > 0) - (D.info.get(a.id).vendible > 0) || (a.nombre || "").localeCompare(b.nombre || "", "es"))).slice(0, 40);
+          .sort((a, b) => (hit?.p.id === a.id ? -1 : hit?.p.id === b.id ? 1 : (D.info.get(b.id).vendible > 0) - (D.info.get(a.id).vendible > 0) || U.cmpText(a.nombre, b.nombre))).slice(0, 40);
         res.innerHTML = list.length ? list.map(resRow).join("") : `<p class="muted small pad">Sin resultados${v ? ` para “${esc(v)}”` : ""}${browsing ? " con este filtro" : ""}.</p>`;
       };
       el.querySelector("[data-cfilters]").addEventListener("click", (e) => {
@@ -2295,7 +2385,8 @@ function openCart() {
             addToCart(p.id, 1, pres.id);
             paintItems(el);
             const it = cart.items.get(cartKey(p.id, pres.id));
-            return { ok: true, msg: `+1 ${itemLabel(p, pres)}`, sub: `${qty(it.qty)} en la venta · ${money(it.price)} c/u${p.receta ? " · requiere receta" : ""}` };
+            const g = graceUse(D.info.get(p.id), cartBase(p.id));
+            return { ok: true, msg: `+1 ${itemLabel(p, pres)}`, sub: `${qty(it.qty)} en la venta · ${money(it.price)} c/u${p.receta ? " · requiere receta" : ""}${g ? " · " + g.toLowerCase() : ""}` };
           },
           summary: () => { const { t, u } = cartTotal(); return { count: u, countText: qty(u), totalText: money(t) }; },
         }).then(() => paintItems(el));
@@ -2405,9 +2496,10 @@ function paintAllRows(el) {
     const over = used > i.vendible + 1e-9;
     const sub = row.querySelector("[data-sub]");
     const unitNote = pres.factor > 1 ? ` · ${unitsText(p, it.qty * pres.factor)}` : "";
+    const g = graceUse(i, used);
     sub.innerHTML = over
       ? `<span class="red">Solo hay ${esc(breakdown(p, i.vendible))}${used !== it.qty * pres.factor ? " entre todas sus líneas" : ""}</span>`
-      : `Subtotal <b>${money(it.qty * it.price)}</b>${unitNote}${!it.price ? ' · <span class="amber">sin precio</span>' : ""}`;
+      : `Subtotal <b>${money(it.qty * it.price)}</b>${unitNote}${!it.price ? ' · <span class="amber">sin precio</span>' : ""}${g ? `<span class="citem-exp">${ic("clock")} ${esc(g)}</span>` : ""}`;
     row.classList.toggle("over", over);
   }
 }
@@ -2443,7 +2535,7 @@ async function checkout(el) {
     const p = D.byId.get(pid), i = D.info.get(pid);
     if (need > i.vendible + 1e-9) return toast(`No hay suficiente ${p.nombre}: hay ${breakdown(p, i.vendible)}`, { type: "error" });
   }
-  // Descuenta primero del lote que vence antes (sin usar lotes vencidos).
+  // Descuenta primero del lote que vence antes (los vencidos en margen salen primero; los que pasaron el margen no se usan).
   const left = new Map(); // loteId → cantidad que va quedando
   for (const it of cart.items.values()) {
     const p = D.byId.get(it.pid), i = D.info.get(it.pid);
@@ -2452,7 +2544,7 @@ async function checkout(el) {
     const alloc = [];
     for (const l of i.lotes) {
       if (need <= 1e-9) break;
-      if (l.vence && U.daysUntil(l.vence) < 0) continue;
+      if (!vendibleLote(l)) continue;
       const have = left.has(l.id) ? left.get(l.id) : num(l.cantidad);
       const take = Math.min(need, have);
       if (take <= 0) continue;
@@ -2560,7 +2652,7 @@ function openActivity() {
 function exportBackup() {
   const data = {
     app: "inventario-farmacia-tienda", version: 1, exportado: new Date().toISOString(),
-    negocio: { nombre: S.negocio.nombre, diasAviso: S.negocio.diasAviso },
+    negocio: { nombre: S.negocio.nombre, diasAviso: S.negocio.diasAviso, mesesMargen: S.negocio.mesesMargen },
     productos: S.store.all("productos"), lotes: S.store.all("lotes"), ventas: S.store.all("ventas"),
   };
   U.download(`inventario-respaldo-${U.today()}.json`, JSON.stringify(data));
@@ -2595,7 +2687,7 @@ const PER_PAGE = 40; // 4 columnas × 10 filas en A4
 function labelEntries() {
   const out = [];
   for (const p of D.prods) for (const pres of presList(p)) if (pres.codigo && toEan13(pres.codigo)) out.push({ key: `${p.id}|${pres.id}`, p, pres });
-  return out.sort((a, b) => (a.p.nombre || "").localeCompare(b.p.nombre || "", "es") || a.pres.factor - b.pres.factor);
+  return out.sort((a, b) => U.cmpText(a.p.nombre, b.p.nombre) || a.pres.factor - b.pres.factor);
 }
 
 function openLabels(preselect = null) {
@@ -2901,7 +2993,7 @@ function suggestOrder(p) {
   const i = D.info.get(p.id);
   const min = num(p.stockMin);
   const target = Math.max(min * 2, D.sold30.get(p.id) || 0, min + 1, 1);
-  const need = Math.max(Math.ceil(target - i.stock), 1);
+  const need = Math.max(Math.ceil(target - i.vendible), 1);
   const list = presList(p);
   const pres = list.slice().reverse().find((x) => x.factor <= need) || list[0];
   return { presId: pres.id, qty: Math.max(1, Math.ceil(need / pres.factor)) };
@@ -2919,7 +3011,7 @@ function openPedido() {
       if (!g.has(k)) g.set(k, []);
       g.get(k).push(p);
     }
-    return [...g.entries()].sort((a, b) => (a[0] === "Sin proveedor") - (b[0] === "Sin proveedor") || a[0].localeCompare(b[0], "es"));
+    return [...g.entries()].sort((a, b) => (a[0] === "Sin proveedor") - (b[0] === "Sin proveedor") || U.cmpText(a[0], b[0]));
   };
   const lineText = (p) => {
     const it = items.get(p.id), pres = getPres(p, it.presId);
@@ -2934,7 +3026,7 @@ function openPedido() {
           const it = items.get(p.id), i = D.info.get(p.id), list = presList(p);
           return `<div class="ped-row ${it.on ? "" : "off"}" data-pid="${p.id}">
             <button class="lbl-check" data-ptoggle aria-label="Incluir">${it.on ? ic("check") : ""}</button>
-            <span class="grow ped-main"><b>${esc(p.nombre)}</b><small class="${i.agotado ? "red" : "amber"}">${i.agotado ? "Agotado" : "Quedan " + esc(breakdown(p, i.stock))}</small></span>
+            <span class="grow ped-main"><b>${esc(p.nombre)}</b><small class="${i.agotado ? "red" : "amber"}">${i.agotado ? (i.stock > 0 ? "Sin stock vendible" : "Agotado") : "Quedan " + esc(breakdown(p, i.vendible))}</small></span>
             <span class="ped-ctrl">
               <span class="stepper sm"><button data-pq="-1" aria-label="Menos">${ic("minus")}</button><span>${qty(it.qty)}</span><button data-pq="1" aria-label="Más">${ic("plus")}</button></span>
               ${list.length > 1 ? `<select data-ppres class="ped-sel">${list.map((x) => `<option value="${x.id}" ${x.id === it.presId ? "selected" : ""}>${esc(plural(x.nombre, 2))}</option>`).join("")}</select>` : `<small class="muted">${esc(plural(list[0].nombre, it.qty))}</small>`}
@@ -3017,7 +3109,7 @@ function advOptions(key, base = D.prods) {
   const get = ADV.find(([k]) => k === key)[2];
   const m = new Map();
   for (const p of base) { const v = (get(p) || "").trim(); if (v) m.set(v, (m.get(v) || 0) + 1); }
-  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "es"));
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || U.cmpText(a[0], b[0]));
 }
 const advChipsHtml = (adv) => ADV.filter(([k]) => adv[k]).map(([k, l]) => `<button class="chip sm on" data-advrm="${k}" title="${esc(l)}">${esc(adv[k])} ${ic("x")}</button>`).join("");
 
@@ -3059,16 +3151,16 @@ function openQuickInfo(pid, opts = {}) {
     const p = D.byId.get(pid);
     if (!p) return `<p class="muted">Este producto ya no existe.</p>`;
     const i = D.info.get(pid), ps = presList(p);
-    const near = i.lotes.find((l) => l.vence && U.daysUntil(l.vence) >= 0);
+    const ne = i.lotes.map((l) => ({ l, e: loteEstado(l.vence) })).find((x) => x.e.st !== "dead" && x.e.st !== "none");
     return `
     <div class="qi-top">
       ${p.foto ? `<img class="qi-photo" src="${p.foto}" alt="">` : `<span class="qi-photo ph ${p.tipo === "Tienda" ? "t" : "f"}">${ic(p.tipo === "Tienda" ? "store" : "pill")}</span>`}
       <div class="qi-head"><b>${esc(p.nombre)}</b>${keyChips(p)}${p.receta ? `<span class="tag rx-tag">Requiere receta</span>` : ""}</div>
     </div>
     <div class="qi-facts">
-      <div class="${i.agotado ? "red" : i.bajo ? "amber" : ""}">${ic("box")}<span><small>Disponible</small><b>${i.vendible > 0 ? esc(breakdown(p, i.vendible)) : i.stock > 0 ? "Solo vencido" : "Agotado"}</b></span></div>
+      <div class="${i.agotado ? "red" : i.bajo ? "amber" : ""}">${ic("box")}<span><small>Disponible</small><b>${i.vendible > 0 ? esc(breakdown(p, i.vendible)) : i.stock > 0 ? "Vencido, no se vende" : "Agotado"}</b></span></div>
       <div>${ic("pin")}<span><small>Ubicación</small><b>${esc(p.ubicacion || "—")}</b></span></div>
-      <div class="${i.vencido ? "red" : i.porVencer ? "amber" : ""}">${ic("calendar")}<span><small>Próximo a vencer</small><b>${near ? expiryLabel(near.vence) : i.vencido ? "Hay vencidos" : "—"}</b></span></div>
+      <div class="${ne?.e.st === "grace" ? "coral" : ne?.e.st === "warn" ? "amber" : !ne && i.noVendible ? "red" : ""}">${ic("calendar")}<span><small>${ne?.e.st === "grace" ? "Vencido · se vende hasta" : "Próximo a vencer"}</small><b>${ne ? (ne.e.st === "grace" ? U.shortDay(ne.e.lim) : expiryLabel(ne.l.vence)) : i.noVendible ? "Solo vencidos" : "—"}</b></span></div>
     </div>
     <h4 class="sub">Precios</h4>
     <div class="card flush">${ps.map((x) => {
@@ -3137,12 +3229,12 @@ function openRestock() {
     const ps = D.prods.filter((p) => !v || U.matches(D.info.get(p.id).hay, v) || hit?.p.id === p.id)
       .sort((a, b) => {
         const ra = D.info.get(a.id).reponer, rb = D.info.get(b.id).reponer;
-        return (rb - ra) || (a.nombre || "").localeCompare(b.nombre || "", "es");
+        return (rb - ra) || U.cmpText(a.nombre, b.nombre);
       }).slice(0, 60);
     if (!ps.length) return `<div class="empty-state small">${ic("search")}<p>No se encontró “${esc(v)}”.</p><button class="btn ghost sm" data-rnew>${ic("plus")} Crearlo como producto nuevo</button></div>`;
     return `${!v && D.t.reponer ? `<p class="hint">Primero los que necesitan reponerse.</p>` : ""}<div class="card flush">${ps.map((p) => {
       const i = D.info.get(p.id);
-      return `<button class="mini rs-row" data-rp="${p.id}">${thumb(p, "sm")}<span class="mini-txt"><b>${esc(p.nombre)}</b>${keyChips(p)}</span><span class="rs-stock ${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.stock)}<small>${esc(plural(baseUnit(p), i.stock))}</small></span></button>`;
+      return `<button class="mini rs-row" data-rp="${p.id}">${thumb(p, "sm")}<span class="mini-txt"><b>${esc(p.nombre)}</b>${keyChips(p)}</span><span class="rs-stock ${i.agotado ? "red" : i.bajo ? "amber" : ""}">${qty(i.vendible)}<small>${esc(plural(baseUnit(p), i.vendible))}</small></span></button>`;
     }).join("")}</div>`;
   };
   openSheet({

@@ -42,6 +42,8 @@ html[data-theme="dark"][data-accent="grafito"] { --brand: #cbd5e1; --brand-2: #9
   --amber-soft: #fff3e2;
   --green: #15803d;
   --green-soft: #e8f6ec;
+  --coral: #d9480f;
+  --coral-soft: #ffece2;
   --sky-soft: #e6f3fb;
   --grad: linear-gradient(140deg, var(--hero-1) 0%, var(--hero-2) 52%, var(--hero-3) 100%);
   --shadow: 0 1px 1px rgba(16, 32, 30, .04), 0 2px 6px -1px rgba(16, 32, 30, .05), 0 10px 24px -12px rgba(16, 32, 30, .10);
@@ -73,6 +75,8 @@ html[data-theme="dark"][data-accent="grafito"] { --brand: #cbd5e1; --brand-2: #9
   --amber-soft: #36280d;
   --green: #4ade80;
   --green-soft: #11301c;
+  --coral: #ff8a5b;
+  --coral-soft: #3b1d10;
   --sky-soft: #0f2633;
   --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px -14px rgba(0, 0, 0, .6);
   --shadow-lg: 0 18px 44px -14px rgba(0, 0, 0, .7);
@@ -408,7 +412,7 @@ img { display: block; max-width: 100%; }
 .grip { position: absolute; top: 7px; left: 50%; width: 38px; height: 5px; margin-left: -19px; border-radius: 3px; background: var(--line-2); }
 .sheet-head h2 { flex: 1; min-width: 0; font-size: 19px; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 6px 20px calc(20px + var(--bot)); }
-.sheet:has(.sheet-foot) .sheet-body { padding-bottom: 20px; }
+.sheet.has-foot .sheet-body { padding-bottom: 20px; }
 .sheet-foot { flex: none; padding: 12px 20px calc(12px + var(--bot)); border-top: 1px solid var(--line); background: var(--surface); }
 .sheet-wrap.dialog .sheet { max-width: 460px; }
 .dialog-text { color: var(--ink-2); font-size: 15.5px; padding-bottom: 6px; }
@@ -1106,13 +1110,13 @@ body::before {
   content: ""; position: absolute; z-index: 0; pointer-events: none;
   width: 340px; height: 340px; right: -110px; top: -150px; border-radius: 50%;
   background: radial-gradient(circle, color-mix(in srgb, var(--glow) 55%, transparent), transparent 65%);
-  opacity: .55; animation: drift 14s ease-in-out infinite alternate;
+  opacity: .55;
 }
+html.fx .hero::after { animation: drift 14s ease-in-out infinite alternate; }
 @keyframes drift { to { transform: translate(-60px, 40px) scale(1.15); } }
-.hero-logo { background: rgba(255,255,255,.13); box-shadow: inset 0 1px 0 rgba(255,255,255,.22); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
-.hero-date { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.14); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.hero-logo { background: rgba(255,255,255,.13); box-shadow: inset 0 1px 0 rgba(255,255,255,.22); }
+.hero-date { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.14); }
 .hero .btn.white { box-shadow: 0 10px 22px -10px rgba(0,0,0,.45), inset 0 -1px 0 rgba(0,0,0,.06); }
-.hero .btn.glass { -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 
 /* Botones */
 .btn { transition: transform .18s var(--spring), filter .15s, box-shadow .2s, background-color .15s; }
@@ -1156,10 +1160,10 @@ body::before {
 .lbl-item.on .lbl-check { transform: scale(1.06); }
 
 /* Barra inferior de vidrio y pastilla en la pestaña activa (teléfono) */
-.tabbar {
+.tabbar { background: color-mix(in srgb, var(--surface) 96%, transparent); border-top-color: color-mix(in srgb, var(--line) 70%, transparent); }
+html.fx .tabbar {
   background: color-mix(in srgb, var(--surface) 80%, transparent);
   -webkit-backdrop-filter: blur(18px) saturate(1.6); backdrop-filter: blur(18px) saturate(1.6);
-  border-top-color: color-mix(in srgb, var(--line) 70%, transparent);
 }
 .tabbar > button { transition: color .2s; }
 @media (max-width: 999px) {
@@ -1175,7 +1179,7 @@ body::before {
   .tabbar > .tab-fab:active .ic { transform: scale(.9) rotate(-6deg); }
 }
 @media (min-width: 1000px) {
-  .tabbar { background: color-mix(in srgb, var(--surface) 72%, transparent); }
+  html.fx .tabbar { background: color-mix(in srgb, var(--surface) 72%, transparent); }
   .tabbar .tab-fab { background: linear-gradient(160deg, var(--brand-2), var(--brand) 70%); color: var(--on-brand); box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 10px 22px -10px color-mix(in srgb, var(--brand) 90%, transparent); transition: transform .2s var(--spring), filter .15s; }
   .tabbar .tab-fab:active { transform: scale(.97); }
   .tabbar > button.on:not(.tab-fab) { box-shadow: inset 3px 0 0 var(--brand); }
@@ -1185,7 +1189,8 @@ body::before {
 @keyframes bump { 0% { scale: 1; } 35% { scale: 1.4; } 100% { scale: 1; } }
 
 /* Encabezado fijo con efecto vidrio */
-.page-head.sticky {
+.page-head.sticky { background: var(--bg); }
+html.fx .page-head.sticky {
   background: color-mix(in srgb, var(--bg) 78%, transparent);
   -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4);
 }
@@ -1214,11 +1219,11 @@ body::before {
 .meter i { background: linear-gradient(90deg, var(--brand), var(--brand-2)); }
 
 /* Hojas: fondo con desenfoque y sombra más profunda */
-.backdrop { background: color-mix(in srgb, var(--hero-1) 38%, rgba(0,0,0,.25)); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+.backdrop { background: color-mix(in srgb, var(--hero-1) 40%, rgba(0,0,0,.3)); }
 .sheet { box-shadow: 0 -12px 40px -8px rgba(0,0,0,.22), var(--hl); }
 .sheet-wrap.open .sheet { transition-timing-function: cubic-bezier(.22, 1, .36, 1); transition-duration: .32s; }
 .grip { background: var(--line-2); width: 40px; }
-.sheet-foot { background: color-mix(in srgb, var(--surface) 88%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+.sheet-foot { background: var(--surface); }
 
 /* Aviso flotante con rebote y marca de éxito */
 .toast { border-radius: 16px; transition: opacity .22s, transform .38s var(--spring); box-shadow: 0 14px 36px -10px rgba(0,0,0,.4); }
@@ -1280,3 +1285,34 @@ body::before {
 [data-theme="dark"] .sale-hero.void .big-num { background: none; color: var(--ink-3); }
 @media print { body::before { display: none !important; } }
 .page-head.sticky { border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); box-shadow: 0 8px 20px -18px rgba(0,0,0,.25); }
+
+/* ───────── v2.0: vencidos con margen de venta ───────── */
+.coral { color: var(--coral) !important; }
+.badge .ic { width: 13px; height: 13px; margin-right: 4px; stroke-width: 2.4; }
+.badge.grace { background: var(--coral-soft); color: var(--coral); }
+.badge.dead { background: var(--red); color: #fff; }
+[data-theme="dark"] .badge.dead { background: #b91c1c; color: #fff; }
+.lote-date.grace { color: var(--coral); } .lote-date.grace .ic { color: var(--coral); }
+.lote-date small { display: block; font-size: 10.5px; font-weight: 600; opacity: .85; }
+.lote.is-dead .lote-main b { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--red) 60%, transparent); }
+.lote.is-dead .lote-q b { color: var(--red); }
+.date-btn.grace small { color: var(--coral); }
+.date-btn.grace > .ic:first-child { color: var(--coral); }
+.date-btn.bad > .ic:first-child { color: var(--red); }
+.exp-note { display: flex; gap: 12px; align-items: flex-start; margin-top: 12px; padding: 12px 14px; border-radius: 14px; border: 1px solid; }
+.exp-note > .ic { flex: none; width: 22px; height: 22px; margin-top: 1px; }
+.exp-note span { display: flex; flex-direction: column; gap: 3px; }
+.exp-note b { font-size: 14.5px; }
+.exp-note small { font-size: 13px; color: var(--ink-2); line-height: 1.4; }
+.exp-note.grace { background: var(--coral-soft); border-color: color-mix(in srgb, var(--coral) 25%, transparent); color: var(--coral); }
+.exp-note.dead { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 25%, transparent); color: var(--red); }
+.citem-exp { display: flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--coral); font-weight: 600; font-size: 12.5px; }
+.citem-exp .ic { width: 14px; height: 14px; flex: none; }
+.qi-facts .coral b, .qi-facts .coral > .ic { color: var(--coral); }
+.kpi-row small.coral, .kpi-row small .red { font-weight: 650; }
+
+/* Listas largas: el navegador no dibuja lo que está fuera de la pantalla */
+.plist > .pcard { content-visibility: auto; contain-intrinsic-size: auto 92px; }
+.sale-list > *, .act-list > * { content-visibility: auto; contain-intrinsic-size: auto 64px; }
+.lote-date { width: 104px; min-width: 104px; }
+.empty-inline .ic { flex: none; }

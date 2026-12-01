@@ -15,7 +15,7 @@ export function openSheet(o) {
   el.className = "sheet-wrap " + (o.cls || "");
   el.innerHTML = `
     <div class="backdrop"></div>
-    <section class="sheet" role="dialog" aria-modal="true" aria-label="${esc(o.title || "")}">
+    <section class="sheet${o.footer !== undefined ? " has-foot" : ""}" role="dialog" aria-modal="true" aria-label="${esc(o.title || "")}">
       <header class="sheet-head">
         <span class="grip"></span>
         <h2>${esc(o.title || "")}</h2>
