@@ -12,7 +12,7 @@ import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials
 import { play as playSound, unlockAudio, soundOn, setSound } from "./sounds.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "2.0.0";
+const VERSION = "2.1.0";
 // Colores de la app: [clave, nombre, muestra, barra del sistema (claro), barra del sistema (oscuro)]
 const ACCENTS = [
   ["jade", "Jade", "#0e7c6b", "#0b5a51", "#0b1312"],
@@ -104,7 +104,7 @@ if ("serviceWorker" in navigator) {
   });
 }
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; if (S.view === "mas") render(); });
-window.addEventListener("online", () => S.store?.updateStatus?.());
+window.addEventListener("online", () => { S.store?.updateStatus?.(); setTimeout(() => migratePhotos(), 2000); });
 window.addEventListener("offline", () => S.store?.updateStatus?.());
 
 async function boot() {
@@ -550,6 +550,7 @@ function startApp(store) {
     </nav>`;
   derive();
   render();
+  setTimeout(() => migratePhotos(), 4000);
   let raf = 0, statusOnly = true;
   store.on((cols) => {
     if (!(cols.size === 1 && cols.has("_status"))) statusOnly = false;
@@ -589,6 +590,7 @@ document.addEventListener("click", (e) => {
   else if (a === "actividad") openActivity();
   else if (a === "cierre") openCierre();
   else if (a === "pedido") openPedido();
+  else if (a === "parados") openStale();
 });
 
 function go(view) {
@@ -713,7 +715,7 @@ function derive() {
   }
   const prods = st.all("productos");
   const info = new Map();
-  const t = { unidades: 0, valor: 0, costo: 0, porVencer: 0, vencidos: 0, enMargen: 0, noVendibles: 0, reponer: 0, agotados: 0, bajos: 0 };
+  const t = { descuadres: 0, unidades: 0, valor: 0, costo: 0, porVencer: 0, vencidos: 0, enMargen: 0, noVendibles: 0, reponer: 0, agotados: 0, bajos: 0 };
   const alerts = [];
   const cats = new Set(), provs = new Set(), labs = new Set(), marcas = new Set(), principios = new Set(), ubics = new Set();
   for (const p of prods) {
@@ -723,7 +725,11 @@ function derive() {
     if (p.principio) principios.add(p.principio);
     if (p.ubicacion) ubics.add(p.ubicacion);
     if (p.proveedor) provs.add(p.proveedor);
-    const ls = (lotesBy.get(p.id) || []).filter((l) => num(l.cantidad) > 0).sort(fefo);
+    const all = lotesBy.get(p.id) || [];
+    const ls = all.filter((l) => num(l.cantidad) > 0).sort(fefo);
+    // Lotes en negativo: pasa si dos celulares venden lo último a la vez sin internet.
+    const negLotes = all.filter((l) => num(l.cantidad) < -1e-9);
+    const neg = negLotes.reduce((a, l) => a - num(l.cantidad), 0);
     let stock = 0, vendible = 0, near = null, nearOk = null, pv = 0, vg = 0, vd = 0, graceEnd = null, qDead = 0;
     for (const l of ls) {
       const q = num(l.cantidad);
@@ -736,6 +742,7 @@ function derive() {
       if (e.d !== null && (near === null || e.d < near)) near = e.d;
       if (e.d !== null && e.d >= 0 && (nearOk === null || e.d < nearOk)) nearOk = e.d;
     }
+    if (neg) { stock -= neg; vendible = Math.max(0, vendible - neg); }
     const min = num(p.stockMin);
     // Para reponer cuenta lo que se puede vender (lo vencido sin margen no sirve).
     const agotado = vendible <= 0;
@@ -749,7 +756,7 @@ function derive() {
     const i = {
       stock, vendible, lotes: ls, near, nearOk, agotado, bajo, reponer: agotado || bajo,
       porVencer: pv > 0, vencido: vg + vd > 0, enMargen: vg > 0, noVendible: vd > 0,
-      pv, vg, vd, vc: vg + vd, qDead, graceEnd,
+      pv, vg, vd, vc: vg + vd, qDead, graceEnd, neg, negLotes,
       hay: h.v,
     };
     info.set(p.id, i);
@@ -761,6 +768,7 @@ function derive() {
     t.enMargen += vg;
     t.noVendibles += vd;
     if (i.reponer) t.reponer++;
+    if (neg) { t.descuadres++; alerts.push({ p, kind: "danger", text: `Stock descuadrado (−${qty(neg)})`, w: -1 }); }
     if (agotado) t.agotados++;
     if (bajo) t.bajos++;
     if (vd) alerts.push({ p, kind: "dead", text: `${vd > 1 ? vd + " lotes ya" : "Ya"} no se ${vd > 1 ? "venden" : "vende"} · retirar`, w: 0 });
@@ -782,17 +790,19 @@ function derive() {
   const ventas = st.all("ventas").sort((a, b) => b.t - a.t);
   const sold30 = new Map();
   const lastSales = new Map(); // productoId → últimas 6 ventas (para la ficha)
+  const lastSaleT = new Map(); // productoId → fecha de su última venta
   const since30 = Date.now() - 30 * 86400000;
   for (const v of ventas) {
     if (v.anulada) continue;
     for (const it of v.items || []) {
       if (v.t >= since30) sold30.set(it.productoId, (sold30.get(it.productoId) || 0) + itemUnits(it));
+      if (!lastSaleT.has(it.productoId)) lastSaleT.set(it.productoId, v.t);
       let a = lastSales.get(it.productoId);
       if (!a) lastSales.set(it.productoId, (a = []));
       if (a.length < 6 && a[a.length - 1] !== v) a.push(v);
     }
   }
-  D = { prods, info, t, alerts, ventas, sold30, lastSales, codes, cats: [...cats].sort(U.cmpText), provs: [...provs].sort(U.cmpText), labs: [...labs].sort(U.cmpText), marcas: [...marcas].sort(U.cmpText), principios: [...principios].sort(U.cmpText), ubics: [...ubics].sort(U.cmpText), byId: new Map(prods.map((p) => [p.id, p])) };
+  D = { prods, info, t, alerts, ventas, sold30, lastSales, lastSaleT, codes, cats: [...cats].sort(U.cmpText), provs: [...provs].sort(U.cmpText), labs: [...labs].sort(U.cmpText), marcas: [...marcas].sort(U.cmpText), principios: [...principios].sort(U.cmpText), ubics: [...ubics].sort(U.cmpText), byId: new Map(prods.map((p) => [p.id, p])) };
 }
 
 function periodRange(p) {
@@ -961,6 +971,13 @@ function viewInicio() {
     </div>
   </section>` : ""}
 
+  ${(() => { const st = staleList(); if (!st.length) return ""; const tot = st.reduce((a, x) => a + x.valor, 0);
+    return `<button class="card stale-card" data-act="parados">
+      <span class="stat-ico slate">${ic("box")}</span>
+      <span class="stale-txt"><b>${st.length} producto${st.length > 1 ? "s" : ""} sin ventas en ${staleDays() === 180 ? "6 meses" : staleDays() + " días"}</b><small>${money(tot)} parados en stock</small></span>
+      ${ic("chev", "chev")}
+    </button>`; })()}
+
   ${recent.length ? `
   <section class="card">
     <div class="card-head"><h3>Actividad reciente</h3></div>
@@ -1001,6 +1018,56 @@ function actRow(a, when = U.ago) {
   return `<div class="act">${avatarHtml(pf || { nombre: a.por || "?" }, "xs")}<p><b>${esc(pf?.nombre || a.por || "Alguien")}</b> ${esc(a.texto)}<small><span class="act-dot inline k-${esc(a.tipo || "")}"></span>${when(a.t)}</small></p></div>`;
 }
 
+// ── Fotos ──
+// En el producto se guarda solo una miniatura (rápida de descargar). La foto grande
+// está en la colección "fotos" y se pide únicamente al abrir el producto o la foto.
+const THUMB_PX = 160, INLINE_MAX = 24000; // fotos más pesadas que esto se pasan a "fotos"
+const fotoCache = new Map();
+const toThumb = async (src) => U.shrinkImage(src instanceof Blob ? src : await (await fetch(src)).blob(), THUMB_PX, 0.72);
+function fullFoto(p) {
+  if (!p?.foto) return Promise.resolve("");
+  if (!p.fotoHD || p.foto.length > INLINE_MAX) return Promise.resolve(p.foto);
+  const k = p.id + "|" + (p.fotoV || 0);
+  if (!fotoCache.has(k)) {
+    fotoCache.set(k, S.store.getFoto(p.id).then((d) => { if (!d) fotoCache.delete(k); return d || p.foto; }));
+  }
+  return fotoCache.get(k);
+}
+/** Cambia las miniaturas marcadas con data-hd por la foto grande cuando llega. */
+function hydratePhotos(root) {
+  root.querySelectorAll("img[data-hd]").forEach((img) => {
+    const p = D.byId.get(img.dataset.hd);
+    if (!p?.fotoHD) return;
+    fullFoto(p).then((src) => { if (src && img.isConnected && img.getAttribute("src") !== src) img.src = src; });
+  });
+}
+let migrando = false;
+/** Pasa las fotos pesadas guardadas dentro de los productos a la colección aparte (una sola vez). */
+async function migratePhotos() {
+  if (migrando || !S.store || !D) return;
+  if (S.mode === "cloud" && !navigator.onLine) return;
+  const todo = D.prods.filter((p) => p.foto && p.foto.length > INLINE_MAX).map((p) => p.id);
+  if (!todo.length) return;
+  migrando = true;
+  try {
+    for (let i = 0; i < todo.length; i += 8) {
+      const ops = [];
+      for (const pid of todo.slice(i, i + 8)) {
+        const p = D.byId.get(pid);
+        if (!p?.foto || p.foto.length <= INLINE_MAX) continue;
+        try {
+          const th = await toThumb(p.foto);
+          ops.push({ type: "set", col: "fotos", id: pid, data: { data: p.foto, t: Date.now() } });
+          ops.push({ type: "update", col: "productos", id: pid, data: { foto: th, fotoHD: true, fotoV: Date.now() } });
+        } catch {}
+      }
+      if (ops.length) await S.store.apply(ops);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  } catch (e) { console.error(e); }
+  finally { migrando = false; }
+}
+
 function thumb(p, size = "") {
   if (p?.foto) return `<span class="thumb ${size}"><img src="${p.foto}" alt="" loading="lazy" decoding="async"></span>`;
   const icon = p?.tipo === "Tienda" ? "store" : "pill";
@@ -1010,7 +1077,7 @@ function thumb(p, size = "") {
 // ───────────────────────── Vista: Productos ─────────────────────────
 const FILTROS = [
   ["todos", "Todos"], ["Farmacia", "Farmacia"], ["Tienda", "Tienda"],
-  ["reponer", "Reponer"], ["vencer", "Por vencer"], ["vencidos", "Vencidos"], ["retirar", "Retirar"], ["sinstock", "Agotados"],
+  ["reponer", "Reponer"], ["vencer", "Por vencer"], ["vencidos", "Vencidos"], ["retirar", "Retirar"], ["sinstock", "Agotados"], ["parados", "Sin ventas"],
 ];
 function viewProductos() {
   return `
@@ -1044,6 +1111,7 @@ function viewProductos() {
 
 function filteredProducts() {
   const q = S.q.trim();
+  const staleSet = S.filtro === "parados" ? new Set(staleList().map((x) => x.p.id)) : null;
   let list = D.prods.filter((p) => {
     const i = D.info.get(p.id);
     switch (S.filtro) {
@@ -1052,6 +1120,7 @@ function filteredProducts() {
       case "vencer": if (!i.porVencer) return false; break;
       case "vencidos": if (!i.vencido) return false; break;
       case "retirar": if (!i.noVendible) return false; break;
+      case "parados": if (!staleSet.has(p.id)) return false; break;
       case "sinstock": if (!i.agotado) return false; break;
     }
     if (!matchAdv(p, S.adv)) return false;
@@ -1081,7 +1150,7 @@ function paintProductList() {
   const box = $("#plist");
   if (!box) return;
   const list = filteredProducts();
-  const cnt = { reponer: D.t.reponer, vencer: D.prods.filter((p) => D.info.get(p.id).porVencer).length, vencidos: D.prods.filter((p) => D.info.get(p.id).vencido).length, retirar: D.prods.filter((p) => D.info.get(p.id).noVendible).length, sinstock: D.t.agotados };
+  const cnt = { reponer: D.t.reponer, vencer: D.prods.filter((p) => D.info.get(p.id).porVencer).length, vencidos: D.prods.filter((p) => D.info.get(p.id).vencido).length, retirar: D.prods.filter((p) => D.info.get(p.id).noVendible).length, parados: staleList().length, sinstock: D.t.agotados };
   document.querySelectorAll("[data-fc]").forEach((s) => { const n = cnt[s.dataset.fc]; s.textContent = n ? n : ""; });
   $("#pcount").textContent = `${list.length} producto${list.length === 1 ? "" : "s"}`;
   $("#pedidoBtn").hidden = !(S.filtro === "reponer" && D.t.reponer);
@@ -1108,6 +1177,7 @@ function paintProductList() {
 function pcard(p) {
   const i = D.info.get(p.id);
   const badges = [];
+  if (i.neg) badges.push(`<span class="badge dead">${ic("alert")}Descuadre −${qty(i.neg)}</span>`);
   if (i.noVendible) badges.push(`<span class="badge dead">${ic("ban")}${i.vd > 1 ? i.vd + " lotes para retirar" : "Retirar vencido"}</span>`);
   if (i.enMargen) badges.push(`<span class="badge grace">${ic("clock")}${i.graceEnd === 0 ? "Vencido · último día" : `Vencido · ${i.graceEnd} d para vender`}</span>`);
   else if (i.porVencer) badges.push(`<span class="badge warn">${U.venceText(i.nearOk)}</span>`);
@@ -1291,6 +1361,7 @@ function viewMas() {
   <h4 class="sec-title">Datos</h4>
   <section class="card flush">
     <button class="set" data-act="actividad">${ic("activity")}<span><b>Historial de cambios</b><small>Quién hizo qué y cuándo</small></span>${ic("chev")}</button>
+    <button class="set" data-act="parados">${ic("box")}<span><b>Productos sin movimiento</b><small>Lo que no se vende hace tiempo</small></span>${ic("chev")}</button>
     <button class="set" data-labels>${ic("barcode")}<span><b>Códigos y etiquetas</b><small>Crea códigos propios e imprime etiquetas</small></span>${ic("chev")}</button>
     <button class="set" data-backup>${ic("download")}<span><b>Descargar respaldo</b><small>Archivo con productos, lotes y ventas</small></span>${ic("chev")}</button>
     <label class="set">${ic("upload")}<span><b>Restaurar respaldo</b><small>Agrega o actualiza datos desde un archivo</small></span>${ic("chev")}<input type="file" accept="application/json,.json" data-restore hidden></label>
@@ -1424,6 +1495,88 @@ async function commit(ops) {
 }
 const stamp = () => ({ actualizado: Date.now(), por: S.user.name || "" });
 
+// ───────────────────────── Stock descuadrado ─────────────────────────
+/** Cubre los lotes en negativo descontando de los otros lotes del mismo producto (los que se venden primero). */
+async function fixNegative(pid) {
+  const p = D.byId.get(pid), i = D.info.get(pid);
+  if (!p || !i?.neg) return;
+  const pos = [...i.lotes].sort((a, b) => (loteEstado(a.vence).st === "dead") - (loteEstado(b.vence).st === "dead") || fefo(a, b));
+  const ops = [];
+  let falta = 0;
+  for (const nl of i.negLotes) {
+    let deficit = -num(nl.cantidad);
+    ops.push({ type: "inc", col: "lotes", id: nl.id, field: "cantidad", by: deficit });
+    for (const l of pos) {
+      if (deficit <= 1e-9) break;
+      const have = num(l.cantidad) - (l._t || 0);
+      const take = Math.min(have, deficit);
+      if (take <= 0) continue;
+      l._t = (l._t || 0) + take;
+      deficit -= take;
+    }
+    falta += deficit;
+  }
+  for (const l of pos) if (l._t) { ops.push({ type: "inc", col: "lotes", id: l.id, field: "cantidad", by: -l._t }); delete l._t; }
+  const unit = baseUnit(p);
+  const text = falta > 1e-9
+    ? `Se descontarán ${qty(i.neg - falta)} de los otros lotes y el resto (${qty(falta)}) quedará en 0. Después cuenta cuántas ${plural(unit, 2)} hay de verdad y agrégalas con “+ Stock”.`
+    : `Se descontarán ${qty(i.neg)} ${plural(unit, i.neg)} de los otros lotes de ${p.nombre}, empezando por el que se vende primero. El total no cambia; solo se ordena.`;
+  if (!(await confirmBox({ title: "Corregir stock", text, ok: "Corregir" }))) return;
+  ops.push(logOp("edit", `corrigió el stock descuadrado de ${p.nombre}`, { pid }));
+  if (await commit(ops)) toast("Stock corregido", { type: "ok" });
+}
+
+// ───────────────────────── Productos sin movimiento ─────────────────────────
+const staleDays = () => { const d = +localStorage.getItem("inv-stale"); return [30, 60, 90, 180].includes(d) ? d : 60; };
+/** Productos con stock que no se venden hace `days` días (los recién creados no cuentan). */
+function staleList(days = staleDays()) {
+  const lim = Date.now() - days * 86400000;
+  const out = [];
+  for (const p of D.prods) {
+    const i = D.info.get(p.id);
+    if (!i || i.vendible <= 0) continue;
+    if (p.creado && p.creado > lim) continue;
+    const last = D.lastSaleT.get(p.id);
+    if (last && last >= lim) continue;
+    const unitCost = num(p.costo) || num(p.precio);
+    out.push({ p, i, last, valor: i.vendible * unitCost, aCosto: !!num(p.costo) });
+  }
+  return out.sort((a, b) => b.valor - a.valor || U.cmpText(a.p.nombre, b.p.nombre));
+}
+function openStale() {
+  let days = staleDays();
+  const body = () => {
+    const list = staleList(days);
+    const total = list.reduce((a, x) => a + x.valor, 0);
+    return `
+      ${segHtml("stale", [[30, "30 días"], [60, "60 días"], [90, "90 días"], [180, "6 meses"]], days).replace('class="seg"', 'class="seg full"')}
+      ${list.length ? `<div class="stale-sum"><b>${list.length} producto${list.length > 1 ? "s" : ""}</b> sin ventas en ${days === 180 ? "6 meses" : days + " días"}<span>${money(total)} parados en stock</span></div>
+      <div class="card flush">${list.slice(0, 200).map(({ p, i, last, valor, aCosto }) => `
+        <button class="mini stale-row" data-sp="${p.id}">
+          ${thumb(p, "sm")}
+          <span class="mini-txt"><b>${esc(p.nombre)}</b><small>${last ? `Última venta hace ${Math.floor((Date.now() - last) / 86400000)} días` : "Sin ventas registradas"} · ${esc(breakdown(p, i.vendible))}</small></span>
+          <span class="stale-val"><b>${money(valor)}</b><small>${aCosto ? "a costo" : "a precio"}</small></span>
+        </button>`).join("")}</div>
+      ${list.length > 200 ? `<p class="muted small center mt">Se muestran los 200 de más valor.</p>` : ""}
+      <p class="hint mt">Ideas: ponlos más a la vista, haz una oferta o compra menos la próxima vez. El valor se calcula con el costo (o el precio, si no tiene costo).</p>`
+      : `<div class="empty-state small">${ic("check")}<p>Todos los productos con stock se vendieron en ${days === 180 ? "los últimos 6 meses" : `los últimos ${days} días`}.</p></div>`}`;
+  };
+  openSheet({
+    title: "Productos sin movimiento",
+    cls: "tall",
+    body: `<div data-stale>${body()}</div>`,
+    refresh(el) { el.querySelector("[data-stale]").innerHTML = body(); },
+    mount(el) {
+      el.querySelector(".sheet-body").addEventListener("click", (e) => {
+        const seg = e.target.closest("[data-seg='stale'] [data-v]");
+        if (seg) { days = +seg.dataset.v; localStorage.setItem("inv-stale", days); el.querySelector("[data-stale]").innerHTML = body(); return; }
+        const r = e.target.closest("[data-sp]");
+        if (r) { e.stopPropagation(); openProduct(r.dataset.sp); }
+      });
+    },
+  });
+}
+
 // ───────────────────────── Hoja: Detalle de producto ─────────────────────────
 function openProduct(id) {
   const p0 = D.byId.get(id);
@@ -1440,8 +1593,10 @@ function openProduct(id) {
       const y = b.scrollTop;
       b.innerHTML = productBody(id);
       b.scrollTop = y;
+      hydratePhotos(el);
     },
     mount(el) {
+      hydratePhotos(el);
       el.querySelector(".sheet-body").addEventListener("click", (e) => {
         const t = e.target.closest("[data-pa]");
         if (!t) return;
@@ -1461,6 +1616,7 @@ function openProduct(id) {
         else if (a === "foto") viewPhoto(D.byId.get(id));
         else if (a === "label") openLabels([id]);
         else if (a === "vence") quickExpiry(id, t.dataset.id);
+        else if (a === "fixneg") fixNegative(id);
       });
     },
   });
@@ -1490,7 +1646,7 @@ function productBody(id) {
   return `
   <div class="pd-top">
     <button class="pd-photo ${p.foto ? "" : "ph " + (p.tipo === "Tienda" ? "t" : "f")}" ${p.foto ? 'data-pa="foto"' : ""} aria-label="Foto">
-      ${p.foto ? `<img src="${p.foto}" alt="" decoding="async">` : ic(p.tipo === "Tienda" ? "store" : "pill")}
+      ${p.foto ? `<img src="${p.foto}" alt="" decoding="async" data-hd="${p.id}">` : ic(p.tipo === "Tienda" ? "store" : "pill")}
     </button>
     <div class="pd-head">
       <div class="chips-inline">${p.tipo ? `<span class="tag ${p.tipo === "Tienda" ? "t" : "f"}">${esc(p.tipo)}</span>` : ""}${p.forma ? `<span class="tag">${esc(p.forma)}</span>` : ""}${p.receta ? `<span class="tag rx-tag">Receta</span>` : ""}${p.categoria ? `<span class="tag">${esc(p.categoria)}</span>` : ""}</div>
@@ -1505,6 +1661,7 @@ function productBody(id) {
       return `<div><small>${e?.st === "grace" ? "Vencido" : "Vence"}</small><b class="${e?.st === "grace" ? "coral" : e?.st === "warn" ? "amber" : i.noVendible && !e ? "red" : ""}">${!e ? (i.noVendible ? "Vencido" : "—") : e.st === "grace" ? (e.dl === 0 ? "Hoy" : e.dl + " d") : e.d <= 99 ? e.d + " d" : U.fmtDay(i.lotes.find((l) => l.vence && loteEstado(l.vence).st === e.st)?.vence).replace(/^\d+ /, "")}</b>${e?.st === "grace" ? `<small class="coral">${e.dl === 0 ? "último día para vender" : `para vender · ${U.dayMonth(e.lim)}`}</small>` : ""}</div>`; })()}
   </div>
   ${ps.length > 1 && i.vendible > 0 ? `<p class="stock-break">${ic("box")} ${esc(breakdown(p, i.vendible))}</p>` : ""}
+  ${i.neg ? `<div class="exp-note dead neg-note">${ic("alert")}<span><b>Stock descuadrado: se vendieron ${qty(i.neg)} ${esc(plural(unit, i.neg))} más de lo que había en ${i.negLotes.length > 1 ? "unos lotes" : "un lote"}</b><small>Pasa cuando dos celulares venden lo último a la vez sin internet. Corrígelo para que el stock sea el real.</small><button type="button" class="btn sm danger" data-pa="fixneg">${ic("check")} Corregir ahora</button></span></div>` : ""}
   ${i.noVendible ? `<div class="exp-note dead">${ic("ban")}<span><b>Hay ${qty(i.qDead)} ${esc(plural(unit, i.qDead))} vencid${i.qDead === 1 ? "a" : "as"}${margenMeses() ? ` hace más de ${margenTexto()}` : ""}</b><small>Ya no se pueden vender. Retíralas del estante y elimina o corrige el lote.</small></span></div>`
     : i.enMargen ? `<div class="exp-note grace">${ic("clock")}<span><b>${i.graceEnd === 0 ? "Hoy es el último día para vender el lote vencido" : `Lote vencido: se puede vender ${i.graceEnd === 1 ? "hasta mañana" : `${i.graceEnd} días más`}`}</b><small>Al vender se usa primero este lote. Después del margen de ${margenTexto()} ya no se podrá vender.</small></span></div>` : ""}
   <div class="pd-actions">
@@ -1523,7 +1680,13 @@ function productBody(id) {
   ${labelable.length ? `<button class="label-row" data-pa="label">${ic("printer")}<span><b>Imprimir etiqueta${labelable.length > 1 ? "s" : ""}</b><small>${labelable.map((x) => esc(ps.length > 1 ? x.nombre : x.codigo)).join(" · ")}</small></span>${ic("chev", "chev")}</button>` : ""}
 
   <h4 class="sub">Lotes y vencimientos</h4>
-  ${i.lotes.length ? `<div class="card flush">${i.lotes.map((l) => {
+  ${i.lotes.length || i.negLotes.length ? `<div class="card flush">${i.negLotes.map((l) => `<div class="lote is-neg">
+      <button class="lote-btn" data-pa="editlote" data-id="${l.id}">
+        <span class="lote-q"><b>${qty(num(l.cantidad))}</b><small>${esc(plural(unit, 2).slice(0, 9))}</small></span>
+        <span class="lote-main"><b>${l.vence ? expiryLabel(l.vence) : "Sin vencimiento"}</b><small>Vendido de más · toca para poner la cantidad real</small></span>
+      </button>
+      <button class="lote-date danger" data-pa="fixneg">${ic("alert")}<span>Corregir</span></button>
+    </div>`).join("")}${i.lotes.map((l) => {
     const e = loteEstado(l.vence), d = e.d;
     const cls = { none: "", ok: "ok", warn: "warn", grace: "grace", dead: "danger" }[e.st];
     return `<div class="lote ${e.st === "dead" ? "is-dead" : ""}">
@@ -1555,7 +1718,7 @@ function productBody(id) {
 
 function viewPhoto(p) {
   if (!p?.foto) return;
-  openSheet({ title: p.nombre, cls: "photo", body: `<img class="full-photo" src="${p.foto}" alt="">` });
+  openSheet({ title: p.nombre, cls: "photo", body: `<img class="full-photo" src="${p.foto}" alt="" data-hd="${p.id}">`, mount: hydratePhotos });
 }
 
 // ───────────────────────── Hoja: Formulario de producto ─────────────────────────
@@ -1714,6 +1877,7 @@ function presRowHtml(x, unit) {
 function openProductForm(id = null, preset = {}) {
   const p = id ? { ...D.byId.get(id) } : { tipo: "Farmacia", ...preset };
   let foto = p.foto || "";
+  let fotoNueva = null, fotoQuitada = false; // foto grande elegida ahora / se quitó la foto
   const isNew = !id;
   const unit0 = baseUnit(p);
   const pres0 = presList(p).slice(1);
@@ -1938,9 +2102,9 @@ function openProductForm(id = null, preset = {}) {
       el.querySelector("[data-photo]").onclick = async () => {
         const r = await pickPhoto(!!foto);
         if (!r) return;
-        if (r === "remove") return setFoto("");
+        if (r === "remove") { fotoNueva = null; fotoQuitada = true; return setFoto(""); }
         el.querySelector(".photo-box").classList.add("busy");
-        try { setFoto(await U.shrinkImage(r)); } catch { toast("No se pudo leer la foto", { type: "error" }); }
+        try { const full = await U.shrinkImage(r); fotoNueva = full; fotoQuitada = false; setFoto(full); } catch { toast("No se pudo leer la foto", { type: "error" }); }
         el.querySelector(".photo-box").classList.remove("busy");
       };
       paintUnitChips();
@@ -2066,6 +2230,7 @@ function openProductForm(id = null, preset = {}) {
         const ok = await confirmBox({ title: "Eliminar producto", text: `Se eliminará “${p.nombre}”${n ? ` y sus ${n} lote${n > 1 ? "s" : ""}` : ""}. Las ventas registradas se conservan.`, ok: "Eliminar", danger: true });
         if (!ok) return;
         const ops = [{ type: "del", col: "productos", id }];
+        if (p.fotoHD) ops.push({ type: "del", col: "fotos", id });
         for (const l of S.store.all("lotes")) if (l.productoId === id) ops.push({ type: "del", col: "lotes", id: l.id });
         ops.push(logOp("del", `eliminó ${p.nombre}`));
         await commit(ops);
@@ -2087,8 +2252,21 @@ function openProductForm(id = null, preset = {}) {
         const bad = dupAll();
         if (bad) { el.querySelector(".err input")?.focus(); toast(bad, { type: "error" }); return; }
         const cf = factorOf(f.costoPor), mf = factorOf(f.stockMinPor);
+        let pid = id || U.uid();
+        // Foto: miniatura en el producto, foto grande aparte.
+        let fotoData = { foto: p.foto || "", fotoHD: !!p.fotoHD, fotoV: p.fotoV || 0 };
+        const fotoOps = [];
+        if (fotoNueva) {
+          let th;
+          try { th = await toThumb(fotoNueva); } catch { toast("No se pudo preparar la foto", { type: "error" }); return; }
+          fotoData = { foto: th, fotoHD: true, fotoV: Date.now() };
+          fotoOps.push({ type: "set", col: "fotos", id: pid, data: { data: fotoNueva, t: Date.now() } });
+        } else if (fotoQuitada) {
+          fotoData = { foto: "", fotoHD: false, fotoV: Date.now() };
+          if (p.fotoHD) fotoOps.push({ type: "del", col: "fotos", id: pid });
+        }
         const data = {
-          nombre, tipo, foto,
+          nombre, tipo, ...fotoData,
           unidad: unit(),
           precio: num(f.precio.value),
           codigo: f.codigo.value.trim(),
@@ -2106,10 +2284,8 @@ function openProductForm(id = null, preset = {}) {
           ...Object.fromEntries(FICHA.map(([k]) => [k, tipo === "Farmacia" ? f[k].value.trim() : ""])),
           ...stamp(),
         };
-        const ops = [];
-        let pid = id;
+        const ops = [...fotoOps];
         if (isNew) {
-          pid = U.uid();
           ops.push({ type: "set", col: "productos", id: pid, data: { ...data, creado: Date.now() } });
           const cant = num(f.cantidad.value) * factorOf(f.cantidadPor);
           let txt = `creó ${nombre}`;
@@ -2649,11 +2825,14 @@ function openActivity() {
 }
 
 // ───────────────────────── Respaldo ─────────────────────────
-function exportBackup() {
+async function exportBackup() {
+  toast("Preparando respaldo…", { ms: 8000 });
+  let fotos = [];
+  try { fotos = await S.store.allFotos(); } catch { toast("No se pudieron incluir las fotos grandes (¿sin internet?). Se guardan las miniaturas.", { type: "error", ms: 5000 }); }
   const data = {
     app: "inventario-farmacia-tienda", version: 1, exportado: new Date().toISOString(),
     negocio: { nombre: S.negocio.nombre, diasAviso: S.negocio.diasAviso, mesesMargen: S.negocio.mesesMargen },
-    productos: S.store.all("productos"), lotes: S.store.all("lotes"), ventas: S.store.all("ventas"),
+    productos: S.store.all("productos"), lotes: S.store.all("lotes"), ventas: S.store.all("ventas"), fotos,
   };
   U.download(`inventario-respaldo-${U.today()}.json`, JSON.stringify(data));
   toast("Respaldo descargado");
@@ -2665,10 +2844,10 @@ async function importBackup(file) {
   const n = data.productos.length, l = (data.lotes || []).length, v = (data.ventas || []).length;
   if (!(await confirmBox({ title: "Restaurar respaldo", text: `Se agregarán o actualizarán ${n} productos, ${l} lotes y ${v} ventas. Los datos que no estén en el archivo se conservan.`, ok: "Restaurar" }))) return;
   const ops = [];
-  for (const col of ["productos", "lotes", "ventas"])
+  for (const col of ["productos", "lotes", "ventas", "fotos"])
     for (const d of data[col] || []) if (d && d.id) { const { id, ...rest } = d; ops.push({ type: "set", col, id: String(id), data: rest }); }
   ops.push(logOp("edit", `restauró un respaldo (${n} productos)`));
-  if (await commit(ops)) toast("Respaldo restaurado");
+  if (await commit(ops)) { toast("Respaldo restaurado"); setTimeout(() => migratePhotos(), 1500); }
 }
 function exportCsv() {
   const rows = [["Fecha", "Hora", "Producto", "Presentación", "Cantidad", "Unidades", "Precio unitario", "Subtotal", "Costo unitario", "Forma de pago", "Vendedor", "Estado", "Nota"]];

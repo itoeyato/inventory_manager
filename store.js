@@ -8,6 +8,9 @@ import { FIREBASE_CONFIG } from "./config.js";
 const FB = "https://www.gstatic.com/firebasejs/11.0.2/";
 export const cloudEnabled = !!(FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId);
 export const COLS = ["productos", "lotes", "ventas", "actividad"];
+// Las fotos en tamaño completo van aparte y NO se descargan al abrir la app:
+// cada producto guarda solo una miniatura y la foto grande se pide cuando se ve.
+export const FOTOS = "fotos";
 
 class Base {
   constructor() {
@@ -20,18 +23,21 @@ class Base {
   all(col) { return [...this.data[col].values()]; }
   get(col, id) { return this.data[col].get(id); }
 }
+// Tamaño aproximado de una operación (para no mandar lotes enormes a Firestore).
+const opSize = (op) => (op.data && typeof op.data.data === "string" ? op.data.data.length : 0) + 600;
 
 // ───────────────────────── Local ─────────────────────────
 export class LocalStore extends Base {
   async init() {
     this.db = await new Promise((res, rej) => {
-      const r = indexedDB.open("inventario-pwa", 1);
+      const r = indexedDB.open("inventario-pwa", 2);
       r.onupgradeneeded = () => {
-        for (const c of COLS) if (!r.result.objectStoreNames.contains(c)) r.result.createObjectStore(c, { keyPath: "id" });
+        for (const c of [...COLS, FOTOS]) if (!r.result.objectStoreNames.contains(c)) r.result.createObjectStore(c, { keyPath: "id" });
       };
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
     });
+    this.db.onversionchange = () => this.db.close();
     const tx = this.db.transaction(COLS, "readonly");
     await Promise.all(
       COLS.map((c) => new Promise((res, rej) => {
@@ -43,10 +49,30 @@ export class LocalStore extends Base {
     navigator.storage?.persist?.().catch(() => {});
   }
   /** ops: [{type:'set'|'update'|'inc'|'del', col, id, data?, field?, by?}] */
+  getFoto(id) {
+    return new Promise((res) => {
+      const q = this.db.transaction(FOTOS, "readonly").objectStore(FOTOS).get(id);
+      q.onsuccess = () => res(q.result?.data || "");
+      q.onerror = () => res("");
+    });
+  }
+  allFotos() {
+    return new Promise((res) => {
+      const q = this.db.transaction(FOTOS, "readonly").objectStore(FOTOS).getAll();
+      q.onsuccess = () => res(q.result || []);
+      q.onerror = () => res([]);
+    });
+  }
   apply(ops) {
     const touched = new Set();
-    const tx = this.db.transaction(COLS, "readwrite");
+    const tx = this.db.transaction([...COLS, FOTOS], "readwrite");
     for (const op of ops) {
+      if (op.col === FOTOS) {
+        const st = tx.objectStore(FOTOS);
+        if (op.type === "set") st.put({ ...op.data, id: op.id });
+        else if (op.type === "del") st.delete(op.id);
+        continue;
+      }
       const m = this.data[op.col];
       const st = tx.objectStore(op.col);
       touched.add(op.col);
@@ -101,6 +127,16 @@ export class CloudStore extends Base {
     this.status = "synced";
   }
   ref(col, id) { return this.fb.F.doc(this.fb.db, "negocios", this.nid, col, id); }
+  async getFoto(id) {
+    const { F } = this.fb;
+    try { const d = await F.getDoc(this.ref(FOTOS, id)); return d.exists() ? d.data().data || "" : ""; }
+    catch { return ""; }
+  }
+  async allFotos() {
+    const { F, db } = this.fb;
+    const snap = await F.getDocs(F.collection(db, "negocios", this.nid, FOTOS));
+    return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  }
   init() {
     const { F, db } = this.fb;
     // Ventas de los últimos ~13 meses; actividad: los 300 movimientos más recientes.
@@ -140,9 +176,15 @@ export class CloudStore extends Base {
   }
   apply(ops) {
     const { F, db } = this.fb;
-    // Firestore admite hasta 500 escrituras por lote.
+    // Firestore admite hasta 500 escrituras y ~10 MB por lote: se parte por cantidad y por tamaño.
     const chunks = [];
-    for (let i = 0; i < ops.length; i += 450) chunks.push(ops.slice(i, i + 450));
+    let cur = [], size = 0;
+    for (const op of ops) {
+      const z = opSize(op);
+      if (cur.length && (cur.length >= 450 || size + z > 3_000_000)) { chunks.push(cur); cur = []; size = 0; }
+      cur.push(op); size += z;
+    }
+    if (cur.length) chunks.push(cur);
     const commits = chunks.map((chunk) => {
       const b = F.writeBatch(db);
       for (const op of chunk) {
