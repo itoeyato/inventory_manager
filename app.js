@@ -12,7 +12,7 @@ import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials
 import { play as playSound, unlockAudio, soundOn, setSound } from "./sounds.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "2.2.0";
+const VERSION = "2.3.0";
 // Colores de la app: [clave, nombre, muestra, barra del sistema (claro), barra del sistema (oscuro)]
 const ACCENTS = [
   ["jade", "Jade", "#0e7c6b", "#0b5a51", "#0b1312"],
@@ -605,6 +605,7 @@ function render(soft = false) {
   const main = document.getElementById("main");
   if (!main) return;
   main.className = "main view-" + S.view + (soft ? "" : " anim");
+  if (!soft) { clearTimeout(render._t); render._t = setTimeout(() => main.classList.remove("anim"), 1100); }
   const sn = document.querySelector("[data-sidename]");
   if (sn) sn.textContent = S.negocio.nombre || "";
   document.querySelectorAll(".tabbar [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === S.view));
@@ -817,11 +818,15 @@ function derive() {
   const sellers = prods.filter((p) => n90.get(p.id)).sort((a, b) => n90.get(b.id) - n90.get(a.id) || (rev90.get(b.id) || 0) - (rev90.get(a.id) || 0));
   const topN = Math.ceil(sellers.length * 0.2), lowFrom = sellers.length - Math.floor(sellers.length * 0.3);
   sellers.forEach((p, k) => { const i = info.get(p.id); i.rank = k + 1; i.tier = k < topN ? "top" : k >= lowFrom ? "low" : "mid"; });
+  const maxN = Math.max(1, ...n90.values());
   for (const p of prods) {
     const i = info.get(p.id);
     i.n90 = n90.get(p.id) || 0;
+    // Nivel del "líquido" en la tarjeta: proporcional a las ventas (raíz para que se note la diferencia abajo también).
+    i.fill = i.n90 ? Math.round(24 + 76 * Math.sqrt(i.n90 / maxN)) : 0;
     i.rev90 = rev90.get(p.id) || 0;
     if (!i.tier) i.tier = p.creado && p.creado > nuevoLim ? "new" : "zero";
+    if (!i.fill) i.fill = i.tier === "new" ? 16 : 11;
   }
   // Códigos de barras repetidos (p. ej. dos personas cargaron el mismo producto a la vez sin internet).
   for (const [k, list] of codes) {
@@ -956,19 +961,19 @@ function viewInicio() {
   </section>` : ""}
 
   <div class="stats">
-    <button class="stat" data-go="productos:todos">
+    <button class="stat c-teal" data-go="productos:todos">
       <span class="stat-ico teal">${ic("box")}</span>
       <span class="stat-txt"><small>Unidades</small><b>${qty(t.unidades)}</b><em>en ${D.prods.length} producto${D.prods.length === 1 ? "" : "s"}</em></span>
     </button>
-    <button class="stat" data-go="productos:${t.noVendibles ? "retirar" : t.enMargen ? "vencidos" : "vencer"}">
+    <button class="stat c-amber" data-go="productos:${t.noVendibles ? "retirar" : t.enMargen ? "vencidos" : "vencer"}">
       <span class="stat-ico amber">${ic("clock")}</span>
       <span class="stat-txt"><small>Por vencer</small><b>${t.porVencer}</b><em>${t.noVendibles ? `<i class="red">${t.noVendibles} para retirar</i>` : t.enMargen ? `<i class="coral">${t.enMargen} vencido${t.enMargen > 1 ? "s" : ""} en margen</i>` : `lotes · ${S.negocio.diasAviso} días`}</em></span>
     </button>
-    <button class="stat" data-go="productos:reponer">
+    <button class="stat c-red" data-go="productos:reponer">
       <span class="stat-ico red">${ic("alert")}</span>
       <span class="stat-txt"><small>Reponer</small><b>${t.reponer}</b><em>${t.agotados} agotado${t.agotados === 1 ? "" : "s"} · ${t.bajos} bajo${t.bajos === 1 ? "" : "s"}</em></span>
     </button>
-    <button class="stat" data-go="ventas">
+    <button class="stat c-green" data-go="ventas">
       <span class="stat-ico green">${ic("wallet")}</span>
       <span class="stat-txt"><small>Valor en stock</small><b class="fit">${money(t.valor)}</b><em>${t.costo > 0 ? `costo ${money(t.costo)}` : "a precio de venta"}</em></span>
     </button>
@@ -1219,7 +1224,8 @@ function pcard(p) {
   if (i.dupCode) badges.unshift(`<span class="badge dead">${ic("barcode")}Código repetido</span>`);
   const unit = baseUnit(p), many = hasPres(p) || unit !== "unidad";
   const tierTxt = i.tier === "new" ? "Nuevo" : i.n90 ? `${i.n90} venta${i.n90 > 1 ? "s" : ""}` : "Sin ventas";
-  return `<button class="pcard tier-${i.tier}" data-open="${p.id}">
+  return `<button class="pcard tier-${i.tier}" data-open="${p.id}" style="--f:${i.fill}%">
+    <span class="pfill" aria-hidden="true"></span>
     ${thumb(p)}
     <span class="pmain">
       <b class="pname">${esc(p.nombre)}</b>
