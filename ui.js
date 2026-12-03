@@ -28,9 +28,10 @@ export function openSheet(o) {
   const body = el.querySelector(".sheet-body");
   // defer: el panel sube primero con un esqueleto liviano y el contenido pesado se arma
   // cuando terminó de subir (así la animación no compite con armar el formulario).
-  const defer = !!o.defer;
+  // Por defecto esperan a terminar de subir los paneles grandes y los formularios.
+  const defer = o.defer === false ? false : o.defer || (/\b(tall|form)\b/.test(o.cls || "") ? (/\bform\b/.test(o.cls || "") ? "form" : "detail") : false);
   if (defer) {
-    body.innerHTML = skeleton(o.defer);
+    body.innerHTML = skeleton(defer);
     if (o.footer !== undefined) el.querySelector(".sheet-foot").innerHTML = `<div class="sk sk-btn"></div>`;
   } else {
     body.innerHTML = o.body || "";
@@ -128,7 +129,7 @@ function enableDrag(el) {
 let toastTimer;
 export function toast(msg, opts = {}) {
   const t = document.getElementById("toast");
-  t.innerHTML = `<span>${esc(msg)}</span>${opts.action ? `<button>${esc(opts.action)}</button>` : ""}`;
+  t.innerHTML = `<span>${esc(msg)}</span>${opts.action ? `<button>${esc(opts.action)}</button>` : ""}<i class="toast-bar" style="animation-duration:${opts.ms || 2600}ms"></i>`;
   t.className = "toast show " + (opts.type || "");
   if (opts.action) t.querySelector("button").onclick = () => { t.classList.remove("show"); opts.onAction?.(); };
   clearTimeout(toastTimer);

@@ -10,9 +10,10 @@ import { openSheet, closeSheet, refreshSheets, toast, confirmBox, promptBox, she
 import { layerCount, popLayers } from "./layers.js";
 import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials } from "./avatar.js";
 import { play as playSound, unlockAudio, soundOn, setSound } from "./sounds.js";
+import { countUp } from "./fx.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "2.4.0";
+const VERSION = "2.5.0";
 // Colores de la app: [clave, nombre, muestra, barra del sistema (claro), barra del sistema (oscuro)]
 const ACCENTS = [
   ["jade", "Jade", "#0e7c6b", "#0b5a51", "#0b1312"],
@@ -602,8 +603,14 @@ function go(view) {
   if (S.view === view) { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
   S.view = view;
   S.limit = 50;
-  render();
-  window.scrollTo(0, 0);
+  document.querySelectorAll(".tabbar [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === view));
+  const main = document.getElementById("main");
+  // La pantalla anterior se desvanece y recién después se arma la nueva (no todo al mismo tiempo).
+  if (main && document.documentElement.classList.contains("anim-on")) {
+    main.classList.add("leaving");
+    clearTimeout(go._t);
+    go._t = setTimeout(() => { if (S.view !== view) return; render(); window.scrollTo(0, 0); }, 140);
+  } else { render(); window.scrollTo(0, 0); }
 }
 
 function render(soft = false) {
@@ -626,6 +633,7 @@ function render(soft = false) {
     if (S.view === "mas") bindMas();
   }
   paintSync();
+  if (!soft) countUp(main);
 }
 
 function paintSync() {
