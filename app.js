@@ -12,7 +12,7 @@ import { avatarHtml, avatarPickerHtml, bindAvatarPicker, defaultAvatar, initials
 import { play as playSound, unlockAudio, soundOn, setSound } from "./sounds.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "2.3.0";
+const VERSION = "2.4.0";
 // Colores de la app: [clave, nombre, muestra, barra del sistema (claro), barra del sistema (oscuro)]
 const ACCENTS = [
   ["jade", "Jade", "#0e7c6b", "#0b5a51", "#0b1312"],
@@ -104,6 +104,11 @@ if ("serviceWorker" in navigator) {
   });
 }
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; if (S.view === "mas") render(); });
+// Mientras se escribe (teclado abierto) se pausan las animaciones de fondo: el teclado ya cuesta bastante.
+let typingT = 0;
+document.addEventListener("focusin", (e) => { if (e.target.matches("input:not([type=checkbox]):not([type=radio]), textarea, select")) { clearTimeout(typingT); document.documentElement.classList.add("typing"); } });
+document.addEventListener("focusout", () => { clearTimeout(typingT); typingT = setTimeout(() => document.documentElement.classList.remove("typing"), 400); });
+
 window.addEventListener("online", () => { S.store?.updateStatus?.(); setTimeout(() => migratePhotos(), 2000); });
 window.addEventListener("offline", () => S.store?.updateStatus?.());
 
@@ -1399,7 +1404,8 @@ function viewMas() {
     <div class="accents" role="radiogroup" aria-label="Color de la app">${ACCENTS.map(([k, name, sw]) => `
       <button class="accent-opt ${k === accent ? "on" : ""}" data-accent="${k}" style="--sw:${sw}" role="radio" aria-checked="${k === accent}" aria-label="${name}"><i></i><span>${name}</span></button>`).join("")}
     </div>
-    <label class="switch look-sound"><input type="checkbox" data-sound ${soundOn() ? "checked" : ""}><span class="sw"></span><span><b>Sonidos</b><small>Al escanear y al registrar una venta</small></span></label>
+    <label class="switch look-sound"><input type="checkbox" data-anim ${document.documentElement.classList.contains("anim-on") ? "checked" : ""}><span class="sw"></span><span><b>Animaciones</b><small>Fondo en movimiento, efectos y transiciones. Apágalas si tu celular va lento.</small></span></label>
+    <label class="switch"><input type="checkbox" data-sound ${soundOn() ? "checked" : ""}><span class="sw"></span><span><b>Sonidos</b><small>Al escanear y al registrar una venta</small></span></label>
   </section>
 
   <h4 class="sec-title">Datos</h4>
@@ -1430,6 +1436,12 @@ function bindMas() {
   main.querySelectorAll("[data-accent]").forEach((b) => (b.onclick = () => {
     localStorage.setItem("inv-accent", b.dataset.accent); applyTheme(); render(true);
   }));
+  const anm = main.querySelector("[data-anim]");
+  if (anm) anm.onchange = () => {
+    localStorage.setItem("inv-anim", anm.checked ? "on" : "off");
+    document.documentElement.classList.toggle("anim-on", anm.checked);
+    toast(anm.checked ? "Animaciones encendidas ✨" : "Animaciones apagadas", { ms: 1600 });
+  };
   const snd = main.querySelector("[data-sound]");
   if (snd) snd.onchange = () => { setSound(snd.checked); if (snd.checked) { unlockAudio(); playSound("scan"); } };
   main.querySelectorAll("[data-set]").forEach((b) => (b.onclick = async () => {
@@ -1650,6 +1662,7 @@ function openProduct(id) {
   openSheet({
     title: p0.nombre,
     cls: "tall",
+    defer: "detail",
     body: productBody(id),
     refresh(el) {
       const p = D.byId.get(id);
@@ -1960,6 +1973,7 @@ function openProductForm(id = null, preset = {}) {
   openSheet({
     title: isNew ? "Nuevo producto" : "Editar producto",
     cls: "tall form",
+    defer: "form",
     body: `
     <form class="pform" novalidate autocomplete="off">
       <div class="photo-name">

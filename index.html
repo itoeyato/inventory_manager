@@ -28,6 +28,9 @@
       var mem = navigator.deviceMemory, apple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
       if (((mem && mem >= 6) || (!mem && apple)) && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("fx");
       document.documentElement.dataset.accent = /^(jade|oceano|indigo|ciruela|grafito)$/.test(a || "") ? a : "jade";
+      // Animaciones (Más → Apariencia). Por defecto encendidas, salvo que el teléfono pida menos movimiento.
+      var an = localStorage.getItem("inv-anim");
+      if (an ? an === "on" : !matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("anim-on");
     })();
   </script>
 </head>
@@ -35,6 +38,7 @@
   <div id="app">
     <div class="screen center"><div class="logo-badge"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg></div></div>
   </div>
+  <div class="ambient" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><b></b><b></b><b></b></div>
   <div id="sheets"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <noscript>Esta app necesita JavaScript.</noscript>

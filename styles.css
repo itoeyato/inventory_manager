@@ -1623,3 +1623,140 @@ body::after {
 .hero::before { background: linear-gradient(160deg, rgba(255,255,255,.34), rgba(255,255,255,.1)) !important; }
 .hero::after { opacity: 1 !important; background: linear-gradient(210deg, color-mix(in srgb, var(--glow) 80%, transparent), color-mix(in srgb, var(--hero-3) 85%, transparent) 70%) !important; }
 .hero .btn.white { position: relative; z-index: 2; }
+
+/* ═════════ v2.4: app animada (con interruptor en Más → Apariencia) ═════════
+   Todo lo que se mueve usa transform/opacity (lo mueve la tarjeta gráfica, sin redibujar).
+   Se pausa solo: con un panel abierto, con el teclado abierto o con la app en segundo plano. */
+
+/* Con las animaciones apagadas: nada decorativo se mueve y las transiciones son cortas. */
+html:not(.anim-on) *, html:not(.anim-on) *::before, html:not(.anim-on) *::after { animation: none !important; }
+html:not(.anim-on) .icon-btn[data-state="pending"] { animation: pulse 1.2s ease-in-out infinite !important; }
+html:not(.anim-on) .scan-frame span::after { animation: scanline 1.8s ease-in-out infinite !important; }
+html:not(.anim-on) .sheet { transition-duration: .16s !important; }
+html:not(.anim-on) .ambient { display: none; }
+
+/* ── Fondo vivo ── */
+body::before, body::after { left: -12%; right: -12%; }
+html.anim-on body::before { animation: wv1 16s ease-in-out infinite alternate; }
+html.anim-on body::after { animation: wv2 12s ease-in-out infinite alternate; }
+html.anim-on #app::after { animation: floaty 9s ease-in-out infinite alternate; }
+@keyframes wv1 { from { transform: translateX(-4%) scaleY(1); } to { transform: translateX(4%) scaleY(1.12); } }
+@keyframes wv2 { from { transform: translateX(5%) scaleY(1.08); } to { transform: translateX(-5%) scaleY(.94); } }
+@keyframes floaty { from { transform: translate(0, 0) rotate(0deg); } to { transform: translate(-18px, -26px) rotate(4deg); } }
+
+/* Burbujas que suben y destellos */
+.ambient { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; contain: strict; }
+.ambient i, .ambient b { position: absolute; display: block; border-radius: 50%; will-change: transform; }
+.ambient i {
+  bottom: -80px; width: var(--s); height: var(--s); opacity: 0;
+  background: radial-gradient(circle at 30% 30%, color-mix(in srgb, #fff 70%, transparent), color-mix(in srgb, var(--brand-2) 45%, transparent) 45%, color-mix(in srgb, var(--brand) 18%, transparent) 70%, transparent 72%);
+  animation: bubble var(--d) linear infinite; animation-delay: var(--w);
+}
+.ambient i:nth-child(1) { left: 6%;  --s: 26px; --d: 19s; --w: -2s; }
+.ambient i:nth-child(2) { left: 18%; --s: 14px; --d: 15s; --w: -9s; }
+.ambient i:nth-child(3) { left: 33%; --s: 38px; --d: 24s; --w: -5s; }
+.ambient i:nth-child(4) { left: 52%; --s: 18px; --d: 17s; --w: -13s; }
+.ambient i:nth-child(5) { left: 66%; --s: 30px; --d: 21s; --w: -1s; }
+.ambient i:nth-child(6) { left: 79%; --s: 12px; --d: 14s; --w: -7s; }
+.ambient i:nth-child(7) { left: 90%; --s: 22px; --d: 18s; --w: -11s; }
+.ambient i:nth-child(8) { left: 44%; --s: 10px; --d: 13s; --w: -4s; }
+@keyframes bubble {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  8% { opacity: .9; }
+  50% { transform: translate3d(22px, -55vh, 0); }
+  85% { opacity: .7; }
+  100% { transform: translate3d(-14px, -112vh, 0); opacity: 0; }
+}
+.ambient b { width: 6px; height: 6px; background: radial-gradient(circle, #fff, color-mix(in srgb, var(--glow) 80%, transparent) 50%, transparent 70%); animation: twinkle 3.6s ease-in-out infinite; }
+.ambient b:nth-child(9) { top: 14%; left: 22%; animation-delay: -1s; }
+.ambient b:nth-child(10) { top: 9%; left: 74%; animation-delay: -2.2s; }
+.ambient b:nth-child(11) { top: 30%; left: 88%; animation-delay: -.4s; }
+@keyframes twinkle { 0%, 100% { transform: scale(.4); opacity: 0; } 50% { transform: scale(1.4); opacity: .9; } }
+[data-theme="dark"] .ambient i { background: radial-gradient(circle at 30% 30%, color-mix(in srgb, #fff 45%, transparent), color-mix(in srgb, var(--brand) 40%, transparent) 45%, color-mix(in srgb, var(--brand) 14%, transparent) 70%, transparent 72%); }
+
+/* ── Hero: las olas de papel se mecen ── */
+.hero::before { inset: 0 -26px 0 0 !important; }
+.hero::after { inset: 0 -26px 0 0 !important; }
+html.anim-on .hero::before { animation: sway 9s ease-in-out infinite alternate !important; }
+html.anim-on .hero::after { animation: sway 6.5s ease-in-out infinite alternate-reverse !important; }
+@keyframes sway { from { transform: translate(0, 0); } to { transform: translate(22px, 6px); } }
+html.anim-on .hero-logo .ic { animation: tilt 5s ease-in-out infinite; }
+@keyframes tilt { 0%, 100% { transform: rotate(0) translateY(0); } 50% { transform: rotate(-8deg) translateY(-2px); } }
+
+/* ── Tarjetas de Inicio: la ola respira ── */
+html.anim-on .stat::after { animation: bob 4.2s ease-in-out infinite alternate; }
+html.anim-on .stat.c-amber::after { animation-duration: 3.6s; animation-delay: -1s; }
+html.anim-on .stat.c-red::after { animation-duration: 4.8s; animation-delay: -2s; }
+html.anim-on .stat.c-green::after { animation-duration: 3.9s; animation-delay: -3s; }
+html.anim-on .main.anim .stat::after { animation: growy .9s var(--ease) backwards .25s; }
+@keyframes bob { from { transform: translateY(0) scaleY(1); } to { transform: translateY(4px) scaleY(.86); } }
+html.anim-on .stat-ico .ic { animation: tilt 6s ease-in-out infinite; }
+html.anim-on .stat.c-amber .stat-ico .ic { animation-delay: -1.5s; } html.anim-on .stat.c-red .stat-ico .ic { animation-delay: -3s; } html.anim-on .stat.c-green .stat-ico .ic { animation-delay: -4.5s; }
+
+/* ── Productos: el líquido se mueve ── */
+html.anim-on .pfill::after { animation: slosh 3.4s ease-in-out infinite alternate; }
+html.anim-on .pcard:nth-child(3n+1) .pfill::after { animation-duration: 2.9s; animation-delay: -1.2s; }
+html.anim-on .pcard:nth-child(3n+2) .pfill::after { animation-duration: 3.8s; animation-delay: -2.1s; }
+@keyframes slosh { from { transform: translateX(-4px) scaleY(1); } to { transform: translateX(5px) scaleY(1.05); } }
+html.anim-on .pcard.tier-top .tier-tag { animation: beat 2.4s ease-in-out infinite; }
+@keyframes beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+html.anim-on .main.anim .pfill { animation: fillin 1s var(--ease) backwards .15s; }
+
+/* Detalles que se mueven suave */
+html.anim-on .sec-title::before { transform-origin: left; animation: pillp 3.2s ease-in-out infinite alternate; }
+@keyframes pillp { from { transform: scaleX(1); } to { transform: scaleX(1.45); } }
+html.anim-on .empty-ico, html.anim-on .empty-state > .ic { animation: floaty2 3.2s ease-in-out infinite alternate; }
+@keyframes floaty2 { from { transform: translateY(0); } to { transform: translateY(-6px); } }
+html.anim-on .tabbar > button.on .ic { animation: pop .45s var(--spring); }
+html.anim-on .tabbar > .tab-fab .ic svg { animation: cartnudge 6s ease-in-out infinite; }
+@keyframes cartnudge { 0%, 88%, 100% { transform: translateX(0) rotate(0); } 91% { transform: translateX(-2px) rotate(-8deg); } 94% { transform: translateX(2px) rotate(6deg); } 97% { transform: translateX(-1px) rotate(-3deg); } }
+
+/* Destello que recorre los botones principales cada tanto */
+.btn.primary::after { left: 0 !important; transform: translateX(-160%) skewX(-20deg); transition: transform .6s var(--ease) !important; }
+.btn.primary:active::after { transform: translateX(380%) skewX(-20deg); }
+@media (hover: hover) and (pointer: fine) { .btn.primary:hover::after { transform: translateX(380%) skewX(-20deg); } }
+html.anim-on .btn.primary:not(:disabled)::after { animation: shine 5.5s ease-in-out infinite; }
+html.anim-on .hero .btn.white { overflow: hidden; }
+@keyframes shine { 0%, 70% { transform: translateX(-160%) skewX(-20deg); } 85%, 100% { transform: translateX(380%) skewX(-20deg); } }
+
+/* Mancha de las hojas: se mece */
+html.anim-on .sheet-head::before { animation: sway 7s ease-in-out infinite alternate; }
+
+/* Contenido de una hoja: aparece suave al terminar de cargar */
+html.anim-on .sheet-body.sheet-in > * { animation: rise .38s var(--ease) backwards; }
+html.anim-on .sheet-body.sheet-in > :nth-child(2) { animation-delay: .04s; }
+html.anim-on .sheet-body.sheet-in > :nth-child(3) { animation-delay: .08s; }
+html.anim-on .sheet-body.sheet-in > :nth-child(n+4) { animation-delay: .12s; }
+html.anim-on .sheet-body.sheet-in .pform > * { animation: rise .38s var(--ease) backwards; }
+html.anim-on .sheet-body.sheet-in .pform > :nth-child(2) { animation-delay: .04s; }
+html.anim-on .sheet-body.sheet-in .pform > :nth-child(3) { animation-delay: .08s; }
+html.anim-on .sheet-body.sheet-in .pform > :nth-child(4) { animation-delay: .12s; }
+html.anim-on .sheet-body.sheet-in .pform > :nth-child(n+5) { animation-delay: .16s; }
+.sheet-body.sheet-in { animation: fadein .2s ease-out; }
+@keyframes fadein { from { opacity: .3; } }
+
+/* ── Esqueleto mientras carga un panel pesado ── */
+.sk-wrap { display: flex; flex-direction: column; gap: 14px; padding-top: 4px; }
+.sk-row { display: flex; gap: 12px; align-items: center; }
+.sk-col { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.sk-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); }
+.sk { position: relative; overflow: hidden; border-radius: 10px; background: color-mix(in srgb, var(--brand) 9%, var(--surface-2)); }
+.sk-sq { width: 84px; height: 84px; border-radius: 18px; flex: none; }
+.sk-sq.big { width: 104px; height: 104px; border-radius: 24px; }
+.sk-btn { height: 52px; border-radius: 16px; }
+.sk::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 20%, rgba(255,255,255,.55) 50%, transparent 80%); transform: translateX(-100%); }
+[data-theme="dark"] .sk::after { background: linear-gradient(100deg, transparent 20%, rgba(255,255,255,.08) 50%, transparent 80%); }
+html.anim-on .sk::after { animation: skm 1.1s ease-in-out infinite; }
+@keyframes skm { to { transform: translateX(100%); } }
+
+/* ── Pausas para que vaya fluido ──
+   Con un panel abierto (el fondo queda tapado) o con el teclado abierto, lo decorativo se detiene. */
+html.locked body::before, html.locked body::after, html.locked #app::after, html.locked .ambient i, html.locked .ambient b,
+html.locked .hero::before, html.locked .hero::after, html.locked .stat::after, html.locked .pfill::after, html.locked .tier-tag,
+html.locked .stat-ico .ic, html.locked .hero-logo .ic, html.locked .sec-title::before, html.locked .main .btn.primary::after,
+html.typing body::before, html.typing body::after, html.typing #app::after, html.typing .ambient i, html.typing .ambient b,
+html.typing .hero::before, html.typing .hero::after, html.typing .stat::after, html.typing .pfill::after, html.typing .tier-tag,
+html.typing .sheet-head::before, html.typing .btn.primary::after, html.typing .sec-title::before, html.typing .tab-fab::before {
+  animation-play-state: paused !important;
+}
+html.typing .ambient { visibility: hidden; }

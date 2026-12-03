@@ -26,10 +26,18 @@ export function openSheet(o) {
       ${o.footer !== undefined ? `<footer class="sheet-foot"></footer>` : ""}
     </section>`;
   const body = el.querySelector(".sheet-body");
-  body.innerHTML = o.body || "";
-  if (o.footer !== undefined) el.querySelector(".sheet-foot").innerHTML = o.footer;
+  // defer: el panel sube primero con un esqueleto liviano y el contenido pesado se arma
+  // cuando terminó de subir (así la animación no compite con armar el formulario).
+  const defer = !!o.defer;
+  if (defer) {
+    body.innerHTML = skeleton(o.defer);
+    if (o.footer !== undefined) el.querySelector(".sheet-foot").innerHTML = `<div class="sk sk-btn"></div>`;
+  } else {
+    body.innerHTML = o.body || "";
+    if (o.footer !== undefined) el.querySelector(".sheet-foot").innerHTML = o.footer;
+  }
   root().append(el);
-  const entry = { el, o };
+  const entry = { el, o, ready: !defer };
   open.push(entry);
   document.documentElement.classList.add("locked");
   pushLayer(() => {
@@ -46,10 +54,28 @@ export function openSheet(o) {
   el.querySelector(".backdrop").onclick = () => closeSheet();
   el.querySelector("[data-x]").onclick = () => closeSheet();
   enableDrag(el);
-  o.mount?.(el);
+  if (!defer) o.mount?.(el);
   el.getBoundingClientRect();
   requestAnimationFrame(() => el.classList.add("open"));
+  if (defer) {
+    const fill = () => {
+      if (entry.ready || !open.includes(entry)) return;
+      entry.ready = true;
+      body.innerHTML = o.body || "";
+      if (o.footer !== undefined) el.querySelector(".sheet-foot").innerHTML = o.footer;
+      o.mount?.(el);
+      body.classList.add("sheet-in");
+    };
+    const sheet = el.querySelector(".sheet");
+    sheet.addEventListener("transitionend", (e) => { if (e.target === sheet) requestAnimationFrame(fill); }, { once: true });
+    setTimeout(fill, 420); // por si el navegador no avisa el fin de la animación
+  }
   return el;
+}
+function skeleton(kind) {
+  const row = (w, h = 14) => `<div class="sk" style="width:${w};height:${h}px"></div>`;
+  if (kind === "form") return `<div class="sk-wrap"><div class="sk-row"><div class="sk sk-sq"></div><div class="sk-col">${row("40%")}${row("100%", 46)}</div></div>${row("100%", 46)}<div class="sk-card">${row("35%")}${row("100%", 46)}</div><div class="sk-card">${row("30%")}${row("70%", 34)}${row("100%", 52)}</div><div class="sk-card">${row("45%")}${row("100%", 46)}</div></div>`;
+  return `<div class="sk-wrap"><div class="sk-row"><div class="sk sk-sq big"></div><div class="sk-col">${row("30%")}${row("55%", 28)}${row("70%")}</div></div><div class="sk-card">${row("100%", 40)}</div><div class="sk-row">${row("32%", 44)}${row("32%", 44)}${row("32%", 44)}</div><div class="sk-card">${row("60%")}${row("100%", 40)}</div></div>`;
 }
 
 function dismiss(entry) {
@@ -67,7 +93,7 @@ export const closeSheet = (n = 1) => popLayers(n);
 export const sheetCount = () => open.length;
 /** Vuelve a pintar las hojas abiertas que lo permiten (cuando cambian los datos). */
 export function refreshSheets() {
-  for (const { el, o } of open) o.refresh?.(el);
+  for (const e of open) if (e.ready) e.o.refresh?.(e.el);
 }
 
 // Deslizar hacia abajo desde la cabecera para cerrar.
