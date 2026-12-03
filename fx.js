@@ -14,7 +14,8 @@ document.addEventListener("pointerdown", (e) => {
   if (!t || t.disabled || t.closest(".tabbar")) return;
   const r = t.getBoundingClientRect();
   if (r.width < 24 || r.height < 20) return;
-  if (getComputedStyle(t).position === "static") t.style.position = "relative";
+  const fixPos = getComputedStyle(t).position === "static";
+  if (fixPos) t.style.position = "relative";
   // <x-rpl> (etiqueta propia) para no chocar con estilos de los span/b de cada botón; se quita al terminar.
   let wrap = t.querySelector(":scope > x-rpl");
   if (!wrap) { wrap = document.createElement("x-rpl"); t.append(wrap); }
@@ -22,7 +23,10 @@ document.addEventListener("pointerdown", (e) => {
   const s = document.createElement("i");
   s.style.cssText = `width:${d}px;height:${d}px;left:${e.clientX - r.left - d / 2}px;top:${e.clientY - r.top - d / 2}px`;
   wrap.append(s);
-  setTimeout(() => { s.remove(); if (!wrap.childElementCount) wrap.remove(); }, 650);
+  setTimeout(() => {
+    s.remove();
+    if (!wrap.childElementCount) { wrap.remove(); if (fixPos) t.style.position = ""; }
+  }, 650);
 }, { passive: true });
 
 // ── Pastilla que se desliza ──
@@ -39,17 +43,19 @@ document.addEventListener("pointerdown", (e) => {
   if (!cur || cur === b) return;
   const key = c.matches(".tabbar") ? "tabbar" : c.dataset.seg || "";
   memo = { key, from: boxOf(c, cur).getBoundingClientRect(), t: Date.now() };
+  watch();
 }, { capture: true, passive: true });
 
 function glide() {
-  if (!memo || Date.now() - memo.t > 1500) { memo = null; return; }
+  if (!memo || Date.now() - memo.t > 1500) { memo = null; unwatch(); return; }
   const c = memo.key === "tabbar" ? document.querySelector(".tabbar") : [...document.querySelectorAll(".seg")].find((s) => (s.dataset.seg || "") === memo.key && s.isConnected);
   const now = c?.querySelector(":scope > .on");
   if (!now) return;
   const to = boxOf(c, now).getBoundingClientRect();
   const from = memo.from;
+  if (Math.abs(to.left - from.left) < 2) return; // todavía no cambió: esperar al siguiente cambio
   memo = null;
-  if (Math.abs(to.left - from.left) < 2) return;
+  unwatch();
   const cr = c.getBoundingClientRect();
   const g = document.createElement("span");
   g.className = "glider" + (c.matches(".tabbar") ? " tab" : "");
@@ -59,8 +65,14 @@ function glide() {
   requestAnimationFrame(() => requestAnimationFrame(() => { g.style.transform = "none"; }));
   setTimeout(() => { c.classList.remove("gliding"); g.remove(); }, 380);
 }
-new MutationObserver(() => { if (memo) requestAnimationFrame(glide); })
-  .observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+const mo = new MutationObserver(() => { if (memo) requestAnimationFrame(glide); });
+let watching = false, watchT = 0;
+function watch() {
+  if (!watching) { mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] }); watching = true; }
+  clearTimeout(watchT);
+  watchT = setTimeout(() => { memo = null; unwatch(); }, 1600);
+}
+function unwatch() { if (watching) { mo.disconnect(); watching = false; } }
 
 // ── Números que cuentan ──
 const fmt = (v, dec) => v.toLocaleString("de-DE", { minimumFractionDigits: dec, maximumFractionDigits: dec });

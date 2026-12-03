@@ -35,6 +35,13 @@
   </script>
 </head>
 <body>
+  <div id="splash" aria-hidden="true">
+    <div class="sp-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg></div>
+    <b>Inventario</b>
+    <div class="sp-bar"><i></i></div>
+    <small>Preparando todo…</small>
+  </div>
+  <script>setTimeout(function () { var s = document.getElementById("splash"); if (s) s.remove(); }, 8000);</script>
   <div id="app">
     <div class="screen center"><div class="logo-badge"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg></div></div>
   </div>

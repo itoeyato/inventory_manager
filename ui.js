@@ -62,10 +62,12 @@ export function openSheet(o) {
     const fill = () => {
       if (entry.ready || !open.includes(entry)) return;
       entry.ready = true;
+      // Dos pasos cortos en vez de uno largo: primero se pone el contenido (aparece con un fundido)
+      // y en el siguiente cuadro se conectan los botones y se completan los datos.
       body.innerHTML = o.body || "";
       if (o.footer !== undefined) el.querySelector(".sheet-foot").innerHTML = o.footer;
-      o.mount?.(el);
       body.classList.add("sheet-in");
+      requestAnimationFrame(() => setTimeout(() => { if (el.isConnected) o.mount?.(el); }, 0));
     };
     const sheet = el.querySelector(".sheet");
     sheet.addEventListener("transitionend", (e) => { if (e.target === sheet) requestAnimationFrame(fill); }, { once: true });

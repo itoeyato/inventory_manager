@@ -1800,7 +1800,7 @@ x-rpl i { position: absolute; border-radius: 50%; background: radial-gradient(ci
 @keyframes rpl { to { transform: scale(1); opacity: 0; } }
 
 /* ── Pastilla que se desliza (selectores y barra inferior) ── */
-.seg, .tabbar { position: relative; }
+.seg { position: relative; } /* (la barra inferior ya es fija: no tocar su posición) */
 .glider { position: absolute; z-index: 0; pointer-events: none; border-radius: 10px; background: var(--surface); box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--brand) 45%, transparent); transform-origin: left center; transition: transform .34s cubic-bezier(.3, 1.3, .5, 1); }
 .glider.tab { border-radius: 15px; background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 26%, transparent), color-mix(in srgb, var(--brand-3) 18%, transparent)); box-shadow: 0 4px 14px -4px var(--brand); }
 .seg > button, .tabbar > button { position: relative; z-index: 1; }
@@ -1877,7 +1877,7 @@ html.anim-on .badge.grace { animation: beat 2.6s ease-in-out infinite; }
 .badge { display: inline-flex; align-items: center; }
 
 /* ── Paneles: suben con rebote, línea de color bajo el título, contenido escalonado ── */
-.sheet-wrap.open .sheet { transition: transform .42s cubic-bezier(.22, 1.18, .36, 1) !important; }
+.sheet-wrap.open .sheet { transition: transform .34s cubic-bezier(.22, 1, .36, 1) !important; }
 .sheet-head h2 { position: relative; }
 .sheet-head h2::after { content: ""; position: absolute; left: 0; bottom: -6px; width: 44px; height: 4px; border-radius: 3px; background: linear-gradient(90deg, var(--brand), var(--brand-3)); transform-origin: left; box-shadow: 0 2px 8px -2px var(--brand); }
 html.anim-on .sheet-wrap.open .sheet-head h2::after { animation: growx .6s var(--ease) .2s backwards; }
@@ -1952,3 +1952,36 @@ html.anim-on .big-num::after { animation: numsh 5s ease-in-out infinite; }
 html.locked .big-num::after, html.typing .big-num::after { animation-play-state: paused; }
 .sale-hero .big-num::after { display: none; }
 .pfill { left: -8px !important; width: calc(var(--f) + 30px) !important; }
+
+/* ───────── v2.6: pantalla de carga + precarga ───────── */
+#splash {
+  position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  background: var(--grad); color: #fff; transition: opacity .4s ease, transform .4s ease;
+}
+#splash::before {
+  content: ""; position: absolute; inset: auto 0 0 0; height: 45%; pointer-events: none;
+  background: linear-gradient(200deg, rgba(255,255,255,.22), rgba(255,255,255,.06));
+  -webkit-mask: var(--m-hero1) right bottom / 100% 100% no-repeat; mask: var(--m-hero1) right bottom / 100% 100% no-repeat;
+}
+#splash.out { opacity: 0; transform: scale(1.04); pointer-events: none; }
+#splash > * { position: relative; }
+.sp-logo { width: 84px; height: 84px; border-radius: 26px; display: grid; place-items: center; background: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 18px 40px -14px rgba(0,0,0,.45); animation: breathe2 1.6s ease-in-out infinite; }
+.sp-logo svg { width: 44px; height: 44px; }
+#splash b { font-size: 26px; letter-spacing: -.02em; }
+#splash small { opacity: .8; font-size: 14px; }
+.sp-bar { width: 150px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.25); overflow: hidden; }
+.sp-bar i { display: block; width: 40%; height: 100%; border-radius: 3px; background: #fff; animation: spbar 1.1s ease-in-out infinite; }
+@keyframes spbar { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+@keyframes breathe2 { 50% { transform: scale(1.07); } }
+/* Copia invisible de las piezas de la app, solo para que el navegador las prepare una vez */
+.warm { position: fixed; inset: 0; z-index: 999; opacity: .01; pointer-events: none; overflow: hidden; contain: strict; }
+.warm .sheet-wrap { position: absolute; inset: 0; }
+.warm .sheet { transform: none; }
+/* Entrada del contenido de los paneles: una sola capa (antes cada bloque animaba por separado y costaba) */
+html.anim-on .sheet-body.sheet-in > *, html.anim-on .sheet-body.sheet-in .pform > *,
+html.anim-on .sheet-body.sheet-in .card > *, html.anim-on .sheet-body.sheet-in .secs > * { animation: none !important; }
+html.anim-on .sheet-body.sheet-in { animation: sheetin .32s var(--ease); }
+@keyframes sheetin { from { opacity: 0; transform: translateY(14px); } }
+html.locked .tabbar > .tab-fab::before, html.locked .tabbar > .tab-fab .ic svg { animation-play-state: paused !important; }
+/* Dentro de los paneles, menos efectos continuos (para que escribir y desplazarse vaya suave) */
+html.anim-on .sheet .chip.on::after, html.anim-on .sheet-head::before, html.anim-on .sheet .badge { animation: none !important; }

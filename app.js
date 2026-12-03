@@ -13,7 +13,7 @@ import { play as playSound, unlockAudio, soundOn, setSound } from "./sounds.js";
 import { countUp } from "./fx.js";
 
 const { esc, money, qty, num } = U;
-const VERSION = "2.5.0";
+const VERSION = "2.6.0";
 // Colores de la app: [clave, nombre, muestra, barra del sistema (claro), barra del sistema (oscuro)]
 const ACCENTS = [
   ["jade", "Jade", "#0e7c6b", "#0b5a51", "#0b1312"],
@@ -68,6 +68,42 @@ let installEvt = null;
 
 const $ = (s, el = document) => el.querySelector(s);
 const app = () => document.getElementById("app");
+
+// ── Pantalla de carga y precarga ──
+// Al entrar se dibujan una vez (fuera de la vista, debajo de la pantalla de carga) todas las formas,
+// degradados y efectos de la app, y se decodifican las fotos visibles. Así, al usarla, nada tiene que
+// "prepararse" por primera vez y no hay tirones.
+function hideSplash() {
+  const sp = document.getElementById("splash");
+  if (!sp || sp.classList.contains("out")) return;
+  sp.classList.add("out");
+  setTimeout(() => sp.remove(), 450);
+}
+const frames = (n = 1) => new Promise((r) => { const f = () => (--n <= 0 ? r() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function warmUp() {
+  if (!document.getElementById("splash")) return;
+  const w = document.createElement("div");
+  w.className = "warm";
+  w.setAttribute("aria-hidden", "true");
+  const tiers = ["top", "mid", "low", "zero", "new"];
+  w.innerHTML = `
+    <div class="plist">${tiers.map((t, k) => `<button class="pcard tier-${t}" style="--f:${90 - k * 18}%"><span class="pfill"></span><span class="thumb"></span><span class="pmain"><b class="pname">x</b><span class="badges"><span class="badge danger">x</span><span class="badge grace">x</span><span class="badge dead">x</span><span class="badge warn">x</span></span></span><span class="pside"><b class="price">x</b><small class="tier-tag">x</small></span></button>`).join("")}</div>
+    <div class="stats">${["teal", "amber", "red", "green"].map((c) => `<button class="stat c-${c}"><span class="stat-ico ${c}"></span><span class="stat-txt"><b>1</b></span></button>`).join("")}</div>
+    <section class="card"><p class="big-num">1</p><div class="bars" style="--n:3"><span class="bar cur"><i style="height:80%"></i></span></div><div class="meter"><i style="width:60%"></i></div></section>
+    <section class="hero"><div class="hero-top">x</div></section>
+    <div class="sheet-wrap open"><section class="sheet"><header class="sheet-head"><span class="grip"></span><h2>x</h2></header><div class="sheet-body sheet-in"><div class="sk-wrap"><div class="sk sk-sq"></div><div class="sk-card"><div class="sk" style="height:20px"></div></div></div>
+      <div class="fgroup"><p class="fgroup-t">x</p><div class="field"><input></div></div><div class="secs"><details class="sec"><summary><span class="sec-ic c1"></span></summary></details></div><div class="exp-note grace"></div><div class="exp-note dead"></div></div></section></div>
+    <div class="seg"><button class="on">x</button><span class="glider"></span></div><span class="chip on">x</span><button class="btn primary">x</button><button class="btn ghost">x</button>
+    <x-rpl><i></i></x-rpl><div class="empty-ico"></div><div class="toast show ok"><span>x</span><i class="toast-bar"></i></div>`;
+  document.body.append(w);
+  await frames(2);
+  // Fotos visibles ya decodificadas (las primeras de la pantalla actual).
+  const imgs = [...document.querySelectorAll("#main img")].slice(0, 24).map((i) => (i.decode ? i.decode().catch(() => {}) : null));
+  await Promise.race([Promise.all(imgs), wait(900)]);
+  await frames(2);
+  w.remove();
+}
 
 // ───────────────────────── Arranque ─────────────────────────
 applyTheme();
@@ -159,6 +195,7 @@ function splash(text) {
   app().innerHTML = `<div class="screen center"><div class="logo-badge">${ic("box")}</div><p class="muted">${esc(text)}</p></div>`;
 }
 function fatal(title, detail = "", retry = false) {
+  hideSplash();
   app().innerHTML = `<div class="screen center">
     <div class="logo-badge danger">${ic("alert")}</div>
     <h2>${esc(title)}</h2>${detail ? `<p class="muted small">${esc(detail)}</p>` : ""}
@@ -231,6 +268,7 @@ function bindEye(root) {
 
 function renderAuth(mode = "login") {
   const inv = S.pendingInvite;
+  hideSplash();
   app().innerHTML = `
   <div class="screen auth">
     <div class="auth-brand"><div class="logo-badge">${ic("box")}</div><h1>Inventario</h1><p class="muted">Farmacia y tienda</p></div>
@@ -321,6 +359,7 @@ async function renderJoin() {
   if (!inv) {
     S.pendingInvite = null;
     sessionStorage.removeItem("inv-invite");
+    hideSplash();
     app().innerHTML = `<div class="screen center">
       <div class="logo-badge danger">${ic("alert")}</div>
       <h2>Invitación no válida</h2><p class="muted">El enlace venció o fue cambiado. Pide uno nuevo a quien te invitó.</p>
@@ -329,6 +368,7 @@ async function renderJoin() {
     return;
   }
   const av = defaultAvatar(String(Math.random()));
+  hideSplash();
   app().innerHTML = `
   <div class="screen auth join">
     <div class="auth-brand"><div class="logo-badge">${ic("store")}</div><p class="muted">Te invitaron a</p><h1>${esc(inv.nombre || "un negocio")}</h1></div>
@@ -397,6 +437,7 @@ async function renderJoinLogged(invArg = null, msg = "") {
   if (!inv) { S.pendingInvite = null; sessionStorage.removeItem("inv-invite"); toast("La invitación no es válida", { type: "error" }); return enterNegocio(); }
   const current = localStorage.getItem("inv-nid:" + S.user.uid);
   if (current === inv.nid) { S.pendingInvite = null; sessionStorage.removeItem("inv-invite"); return enterNegocio(); }
+  hideSplash();
   app().innerHTML = `
   <div class="screen auth">
     <div class="auth-brand"><div class="logo-badge">${ic("store")}</div><p class="muted">Te invitaron a</p><h1>${esc(inv.nombre || "un negocio")}</h1></div>
@@ -494,6 +535,7 @@ async function enterNegocio() {
 
 function renderSetup(msg = "") {
   const { F, db, A, auth } = S.fb;
+  hideSplash();
   app().innerHTML = `
   <div class="screen auth">
     <div class="auth-brand"><div class="logo-badge">${ic("store")}</div><h1>Hola, ${esc(S.user.name)}</h1><p class="muted">${esc(userLabel(S.user.email))}</p></div>
@@ -556,6 +598,7 @@ function startApp(store) {
     </nav>`;
   derive();
   render();
+  warmUp().finally(hideSplash);
   setTimeout(() => migratePhotos(), 4000);
   let raf = 0, statusOnly = true;
   store.on((cols) => {
