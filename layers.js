@@ -19,5 +19,10 @@ export const layerCount = () => stack.length;
 
 window.addEventListener("popstate", (e) => {
   const depth = e.state?.layer || 0;
-  while (stack.length > depth) stack.pop()();
+  while (stack.length > depth) {
+    // Una capa puede negarse a cerrar (p. ej. un formulario con cambios sin guardar):
+    // se vuelve a poner en el historial y se queda abierta.
+    if (stack[stack.length - 1]() === false) { history.pushState({ layer: stack.length }, ""); break; }
+    stack.pop();
+  }
 });

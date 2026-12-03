@@ -28,11 +28,12 @@ html[data-theme="dark"][data-accent="ciruela"] { --brand: #f27bb0; --brand-2: #d
 html[data-theme="dark"][data-accent="grafito"] { --brand: #cbd5e1; --brand-2: #94a3b8; --brand-soft: #1f2630; --brand-ink: #e2e8f0; --hero-1: #090c10; --hero-2: #232c38; --hero-3: #475569; --on-brand: #0f141a; }
 
 :root {
-  --bg: color-mix(in srgb, var(--brand) 4%, #f4f6f6);
+  --bg: color-mix(in srgb, var(--brand) 7%, #eceff1);
   --surface: #ffffff;
-  --surface-2: color-mix(in srgb, var(--brand) 3%, #f6f7f7);
-  --line: color-mix(in srgb, var(--brand) 6%, #e4e8e8);
-  --line-2: color-mix(in srgb, var(--brand) 8%, #d3dada);
+  --surface-2: color-mix(in srgb, var(--brand) 5%, #f3f5f6);
+  --line: color-mix(in srgb, var(--brand) 10%, #dce2e4);
+  --line-2: color-mix(in srgb, var(--brand) 14%, #c9d1d4);
+  --sheet: color-mix(in srgb, var(--brand) 6%, #f0f2f4);
   --ink: #111c1b;
   --ink-2: #4a5857;
   --ink-3: #7e8b8a;
@@ -62,10 +63,11 @@ html[data-theme="dark"][data-accent="grafito"] { --brand: #cbd5e1; --brand-2: #9
 }
 [data-theme="dark"] {
   --bg: color-mix(in srgb, var(--brand) 3%, #0b0e0f);
-  --surface: color-mix(in srgb, var(--brand) 4%, #141819);
-  --surface-2: color-mix(in srgb, var(--brand) 5%, #1a1f20);
-  --line: color-mix(in srgb, var(--brand) 7%, #232a2b);
-  --line-2: color-mix(in srgb, var(--brand) 9%, #2e3637);
+  --surface: color-mix(in srgb, var(--brand) 5%, #161b1c);
+  --surface-2: color-mix(in srgb, var(--brand) 6%, #1d2324);
+  --line: color-mix(in srgb, var(--brand) 9%, #283031);
+  --line-2: color-mix(in srgb, var(--brand) 12%, #353e3f);
+  --sheet: color-mix(in srgb, var(--brand) 4%, #0f1314);
   --ink: #e9efee;
   --ink-2: #b1bdbb;
   --ink-3: #7f8d8b;
@@ -1339,3 +1341,80 @@ html.fx .page-head.sticky {
 @media (hover: hover) and (pointer: fine) { .stale-row:hover, .stale-card:hover { background: var(--surface-2); } }
 .stale-row .mini-txt small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 [data-stale] > .hint { margin-top: 16px; }
+
+/* ───────── v2.2: más contraste, colores por ventas y formulario ordenado ───────── */
+/* Hojas: fondo tenue y bloques blancos encima (antes todo era blanco sobre blanco) */
+.sheet { background: var(--sheet); --surface-2: var(--surface); }
+.sheet-foot { background: var(--sheet); border-top: 1px solid var(--line); }
+.sheet .card, .sheet .kpi-row.boxed { background: var(--surface); }
+.sheet .search.in-sheet { background: var(--sheet); }
+.sheet .search.in-sheet .search, .sheet .search.in-sheet input { background: transparent; }
+
+/* Títulos de sección con color */
+.sec-title { color: var(--brand-ink); opacity: .85; }
+[data-theme="dark"] .sec-title { color: var(--brand); }
+
+/* Botones secundarios: tinte del color de la app, se distinguen del fondo */
+.btn.ghost { background: color-mix(in srgb, var(--brand) 9%, var(--surface)); color: var(--brand-ink); border-color: color-mix(in srgb, var(--brand) 22%, transparent); }
+[data-theme="dark"] .btn.ghost { background: color-mix(in srgb, var(--brand) 12%, var(--surface)); color: var(--brand-ink); }
+.btn.ghost.danger-t { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 25%, transparent); }
+.btn.ghost:disabled { opacity: .55; }
+
+/* Chips de filtro: borde visible */
+.chip { border-color: var(--line-2); }
+.chip:not(.on) { background: var(--surface); }
+
+/* Tarjetas un poco más marcadas */
+.card, .pcard, .stat { border-color: var(--line); }
+
+/* ── Colores según ventas ── */
+.pcard, .res { --tc: transparent; }
+.tier-top { --tc: var(--green); }
+.tier-mid { --tc: #0ea5e9; }
+.tier-low { --tc: var(--amber); }
+.tier-zero { --tc: var(--red); }
+.tier-new { --tc: #8b5cf6; }
+.pcard { position: relative; overflow: hidden; background: color-mix(in srgb, var(--tc) 5%, var(--surface)); border-color: color-mix(in srgb, var(--tc) 22%, var(--line)); }
+.pcard::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--tc); }
+.res { position: relative; }
+.res::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 4px; border-radius: 0 3px 3px 0; background: var(--tc); }
+.tier-tag { display: inline-flex; align-items: center; gap: 3px; margin-top: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap;
+  color: color-mix(in srgb, var(--tc) 85%, var(--ink)); background: color-mix(in srgb, var(--tc) 14%, transparent); }
+.tier-tag .ic { width: 13px; height: 13px; stroke-width: 2.6; }
+.tier-mid .tier-tag { color: #0369a1; }
+[data-theme="dark"] .tier-mid .tier-tag { color: #7dd3fc; }
+[data-theme="dark"] .tier-tag { color: var(--tc); }
+[data-theme="dark"] .pcard { background: color-mix(in srgb, var(--tc) 7%, var(--surface)); }
+.pside { align-items: flex-end; }
+.tier-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: -2px 4px 10px; font-size: 12px; color: var(--ink-2); }
+.tier-legend .tlg { display: inline-flex; align-items: center; gap: 5px; }
+.tier-legend .tlg i { width: 9px; height: 9px; border-radius: 3px; background: var(--tc); }
+.tier-legend .tlg.tl-top { --tc: var(--green); } .tier-legend .tlg.tl-mid { --tc: #0ea5e9; } .tier-legend .tlg.tl-low { --tc: var(--amber); } .tier-legend .tlg.tl-zero { --tc: var(--red); }
+.sort-flip { flex: none; }
+.list-tools { gap: 6px; }
+
+/* ── Formulario de producto ── */
+.fgroup { display: flex; flex-direction: column; gap: 14px; padding: 14px 14px 16px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.fgroup-t { display: flex; align-items: center; gap: 8px; margin: 0 0 -2px; font-size: 13px; font-weight: 750; text-transform: uppercase; letter-spacing: .04em; color: var(--brand-ink); }
+[data-theme="dark"] .fgroup-t { color: var(--brand); }
+.fgroup-t .ic { width: 18px; height: 18px; }
+.fgroup .link.sm { align-self: flex-start; margin: -6px 0 -4px; }
+.fgroup.stock-box { background: color-mix(in srgb, var(--brand) 8%, var(--surface)); border-color: color-mix(in srgb, var(--brand) 22%, transparent); }
+.fgroup .grid2 { align-items: start; }
+.fgroup .grid2 .pick-btn { min-height: 48px; }
+.more-t { margin: 10px 4px -4px; font-size: 13px; font-weight: 750; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); }
+.more-t small { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.sec-ic { flex: none; width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; --c: var(--brand); color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); }
+.sec-ic .ic { width: 19px; height: 19px; }
+.sec-ic.c1 { --c: #0ea5e9; } .sec-ic.c2 { --c: var(--green); } .sec-ic.c3 { --c: #8b5cf6; } .sec-ic.c4 { --c: var(--coral); } .sec-ic.c5 { --c: var(--amber); }
+.save-again { flex: none; }
+@media (max-width: 380px) { .save-again { padding-left: 12px; padding-right: 12px; font-size: 14px; } }
+.photo-name { align-items: flex-end; }
+
+/* Personas: pasar el cargo de dueño */
+.member-row { flex-wrap: wrap; }
+.owner-btn { flex: none; }
+.owner-btn .ic { width: 16px; height: 16px; color: var(--amber); }
+.tag-mini.own { background: var(--amber-soft); color: var(--amber); }
+.sec > summary > .sec-ic { flex: none; width: 34px; }
+.sheet-foot .row > .btn { min-width: 0; white-space: nowrap; }

@@ -32,7 +32,17 @@ export function openSheet(o) {
   const entry = { el, o };
   open.push(entry);
   document.documentElement.classList.add("locked");
-  pushLayer(() => dismiss(entry));
+  pushLayer(() => {
+    // guard(): si devuelve true, se pregunta antes de cerrar (cambios sin guardar).
+    if (o.guard && !entry.force && o.guard()) {
+      setTimeout(async () => {
+        const yes = await confirmBox({ title: "¿Descartar cambios?", text: "Lo que escribiste no se guardará.", ok: "Descartar", danger: true, cancel: "Seguir editando" });
+        if (yes) { entry.force = true; setTimeout(() => closeSheet(), 30); }
+      }, 0);
+      return false;
+    }
+    dismiss(entry);
+  });
   el.querySelector(".backdrop").onclick = () => closeSheet();
   el.querySelector("[data-x]").onclick = () => closeSheet();
   enableDrag(el);
